@@ -19,6 +19,8 @@
 # Usage:
 #   start_sim.sh           headless Gazebo (works in WSL / over SSH)
 #   start_sim.sh --gui     also open the Gazebo window (watch the drone)
+#   start_sim.sh --world annex5   the rulebook v2.2 Annexure 5 reference arena (15 m, 1 m corridors)
+#                                 instead of the default nidar_sim test maze (options combine)
 # Ctrl+C stops everything. Logs: ~/NidarFiles/logs/sim_<time>/ (or the repo's logs/)
 set -uo pipefail
 [ "$(id -u)" -eq 0 ] && { echo "ERROR: run as your normal user, not with sudo." >&2; exit 1; }
@@ -35,11 +37,19 @@ RADIO_TCP_PORT="${NIDAR_SIM_RADIO_PORT:-5800}"
 HOME_LOC="12.9165,79.1325,216,90"
 
 GUI=false
-for arg in "$@"; do
-  case "$arg" in
+MAZE=nidar_sim
+while [ $# -gt 0 ]; do
+  case "$1" in
     --gui) GUI=true ;;
-    *) echo "unknown option: $arg (use --gui)"; exit 1 ;;
+    --world)
+      shift
+      case "${1:-}" in
+        nidar_sim|annex5) MAZE=$1 ;;
+        *) echo "unknown world: ${1:-} (use nidar_sim or annex5)"; exit 1 ;;
+      esac ;;
+    *) echo "unknown option: $1 (use --gui, --world nidar_sim|annex5)"; exit 1 ;;
   esac
+  shift
 done
 
 LOG_DIR="$NIDAR_DIR/logs/sim_$(date +%Y%m%d_%H%M%S)"
@@ -89,8 +99,8 @@ if pgrep -f "$OURS" >/dev/null; then
   fail "stop them first:  pkill -INT -f '$OURS'"
 fi
 
-# -- Gazebo world (rebuilt each start from sim/worlds/nidar_sim.sdf) ---------------------
-python3 "$NIDAR_DIR/sim/tools/make_sim_world.py" --ardupilot-gazebo "$AP_GAZEBO" --out "$GEN" >"$LOG_DIR/make_world.log" 2>&1 \
+# -- Gazebo world (rebuilt each start from sim/worlds/<maze>.sdf, --world picks it) -------
+python3 "$NIDAR_DIR/sim/tools/make_sim_world.py" --ardupilot-gazebo "$AP_GAZEBO" --out "$GEN" --maze "$MAZE" >"$LOG_DIR/make_world.log" 2>&1 \
   || fail "could not build the sim world (see $LOG_DIR/make_world.log)"
 WORLD="$GEN/worlds/nidar_main_mission.sdf"
 if $GUI; then

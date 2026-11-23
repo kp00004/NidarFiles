@@ -9,15 +9,18 @@
 #
 #   powershell -ExecutionPolicy Bypass -File .\scripts\sim\start_sim_windows.ps1
 #   powershell -ExecutionPolicy Bypass -File .\scripts\sim\start_sim_windows.ps1 -Gui   # also Gazebo's own window
+#   powershell -ExecutionPolicy Bypass -File .\scripts\sim\start_sim_windows.ps1 -World annex5   # rulebook reference arena
 param(
     [switch]$Gui,
+    [ValidateSet("nidar_sim", "annex5")]
+    [string]$World = "nidar_sim",
     [string]$Distro = "Ubuntu-24.04"
 )
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 # D:\NidarFiles -> /mnt/d/NidarFiles
 $wslRoot = "/mnt/" + $root.Substring(0, 1).ToLower() + ($root.Substring(2) -replace "\\", "/")
-$simArgs = if ($Gui) { " --gui" } else { "" }
+$simArgs = $(if ($Gui) { " --gui" } else { "" }) + " --world $World"
 
 Write-Host "Starting the simulator in WSL ($Distro) in a new window..."
 Start-Process -FilePath "wsl.exe" -ArgumentList @(

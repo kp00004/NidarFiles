@@ -23,7 +23,12 @@ import os
 import re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-MAZE = os.path.join(HERE, "..", "worlds", "nidar_sim.sdf")
+# --maze picks the walls; both files live in sim/worlds/
+MAZES = {
+    "nidar_sim": os.path.join(HERE, "..", "worlds", "nidar_sim.sdf"),      # Rish's 14 m test maze (default)
+    "annex5": os.path.join(HERE, "..", "worlds", "nidar_annex5.sdf"),      # Rulebook v2.2 Annexure 5 reference arena
+}
+MAZE = MAZES["nidar_sim"]
 
 # RPLIDAR A2-like: 360 deg, 0.5 deg steps, 10 Hz, 0.15-12 m.
 LIDAR = """
@@ -139,8 +144,8 @@ def build_model(ardupilot_gazebo: str, out_dir: str) -> str:
     return model_dir
 
 
-def build_world(out_dir: str) -> str:
-    text = open(MAZE, encoding="utf-8").read()
+def build_world(out_dir: str, maze: str = "nidar_sim") -> str:
+    text = open(MAZES[maze], encoding="utf-8").read()
     text = re.sub(r'<world name="[^"]+">', '<world name="nidar_main_mission">', text, count=1)
     text = re.sub(r"\s*<physics type=\"ode\">.*?</physics>", SYSTEMS, text, count=1, flags=re.S)
     i = text.rindex("</world>")
@@ -157,9 +162,11 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--ardupilot-gazebo", default=os.path.expanduser("~/nidar_sim/ardupilot_gazebo"))
     ap.add_argument("--out", default=os.path.expanduser("~/nidar_sim/generated"))
+    ap.add_argument("--maze", choices=sorted(MAZES), default="nidar_sim",
+                    help="walls: nidar_sim (default) or annex5 (rulebook reference arena)")
     args = ap.parse_args()
     print("model:", build_model(args.ardupilot_gazebo, args.out))
-    print("world:", build_world(args.out))
+    print("world:", build_world(args.out, args.maze))
 
 
 if __name__ == "__main__":
