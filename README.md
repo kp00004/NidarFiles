@@ -426,10 +426,16 @@ outside the entry).
 and needs the LiDAR and the map (7.3, 7.4) — START is refused without a
 fresh map and SLAM pose. **Not flown yet**: first run it props-off in
 `--dry-run`, then a short tethered test with a small explore budget.
+Before it: set **`EK3_RNG_USE_HGT = 70`** on the Pixhawk (Mission Planner →
+Full Parameter List; not yet in `flight_params.py`) so the EKF takes its
+height from the MTF-01 rangefinder indoors, not the drifting baro — the sim
+already does (`sim/params/nidar_sitl.parm`). The planner's wall padding
+(`inflation_m` 0.38) is sized for the 450 mm frame with 9 in props and guards;
+change it with the props.
 
 **Main Mission (Sim)** runs the same code against ArduCopter 4.6.3 SITL in
 Gazebo, in the test maze from `TeamArdra/gps_denied` (`sim/worlds/nidar_sim.sdf`,
-14 m × 14 m, 2 m corridors) with an iris carrying a 360° 2D LiDAR. Any
+14 m × 14 m, 2 m corridors) with the iris resized to AirMouse (450 mm frame, 9 in props; `FRAME_DIAGONAL_M` / `PROP_DIAMETER_IN` in `sim/tools/make_sim_world.py`) carrying a 360° 2D LiDAR. Any
 Ubuntu 24.04 laptop (or Windows + WSL2 Ubuntu 24.04):
 
 ```bash

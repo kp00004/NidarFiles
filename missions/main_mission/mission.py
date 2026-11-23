@@ -72,11 +72,16 @@ CONFIG = MainConfig(
     min_battery_voltage_v=14.7,  # 4S at rest (= BATT_ARM_VOLT)
     low_battery_v=14.5,  # -> return to the entry
     critical_battery_v=14.0,  # -> land where it is (BATT_CRT_VOLT also lands)
-    explore=ExploreConfig(inflation_m=0.30),  # 1 m corridors: leaves ~0.3 m of path width
+    # AirMouse: 450 mm frame + 9 in props = ~680 mm tip to tip, ~720 mm with guards
+    # -> radius ~0.36 m, + 2 cm. A 1 m corridor keeps only a thin centre strip
+    # (test_airmouse_inflation_still_fits_a_1m_corridor), so fly it centred.
+    explore=ExploreConfig(inflation_m=0.38),
     follow=FollowConfig(lookahead_m=0.5),
 )
 
-# ArduPilot SITL iris in the Gazebo maze (2 m corridors, iris ~0.55 m wide).
+# ArduPilot SITL in the Gazebo maze (2 m corridors). The sim drone is the iris
+# resized to AirMouse (sim/tools/make_sim_world.py: 450 mm, 9 in props, no
+# guards) -> radius ~0.34 m; + 0.08 m for SLAM jitter = 0.42.
 CONFIG_SIM = MainConfig(
     takeoff_altitude_m=1.0,
     cruise_speed_mps=0.5,
@@ -85,7 +90,7 @@ CONFIG_SIM = MainConfig(
     min_battery_voltage_v=14.7,  # SITL battery is set to 4S in sim/params/nidar_sitl.parm
     low_battery_v=14.5,
     critical_battery_v=14.0,
-    explore=ExploreConfig(inflation_m=0.45),
+    explore=ExploreConfig(inflation_m=0.42),
     follow=FollowConfig(lookahead_m=0.6),
     # Gazebo in WSL can run well below real time (software rendering of the
     # LiDAR): the mission clock is sim time (_mission_now below), but message ages

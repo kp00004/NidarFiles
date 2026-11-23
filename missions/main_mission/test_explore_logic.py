@@ -30,6 +30,13 @@ class TestPlanningGrid:
         assert not g.free((15, 2))  # 0.2 m from the wall line: inside the inflation
         assert not g.free((15, 10))
 
+    def test_airmouse_inflation_still_fits_a_1m_corridor(self):
+        # 450 mm frame + 9 in props + guards: radius ~0.36 m, + 2 cm = the real CONFIG's 0.38
+        g = PlanningGrid(CORRIDOR, ExploreConfig(inflation_m=0.38))
+        free_rows = [r for r in range(g.height) if g.free((15, r))]
+        assert free_rows, "0.38 m inflation closed a 1 m corridor"
+        assert all(4 <= r <= 7 for r in free_rows)  # only the middle strip
+
     def test_too_much_inflation_closes_the_corridor(self):
         g = PlanningGrid(CORRIDOR, ExploreConfig(inflation_m=0.6))
         assert not any(g.free((15, r)) for r in range(g.height))

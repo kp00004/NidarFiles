@@ -1,6 +1,6 @@
 # ArduCopter SITL on top of copter.parm + gazebo-iris.parm, made to look like
 # the real AirMouse (README section 13): no GPS, EKF3 velocity from optical
-# flow, height from the barometer, a downward rangefinder, a 4S battery, and
+# flow, height from the rangefinder (baro beyond its range), a 4S battery, and
 # the EKF origin set by the Jetson (mission.py), never by a GPS.
 # Real drone: FLOW_TYPE 5 / RNGFND1_TYPE 10 (MicoAir MTF-01 over MAVLink);
 # here the SITL's own simulated flow (10) and rangefinder (100).
@@ -16,6 +16,10 @@ EK3_SRC1_VELXY 5
 EK3_SRC1_POSZ 1
 EK3_SRC1_VELZ 0
 EK3_SRC1_YAW 1
+# height from the downward rangefinder while it reads under 70% of its max
+# (5.6 m, so always indoors): the baro alone let the EKF height wander
+# 0.33-0.56 m in the 21 Oct hovers. Same value for the real drone (README 7.5).
+EK3_RNG_USE_HGT 70
 
 # optical flow + rangefinder (SITL-simulated)
 FLOW_TYPE 10
