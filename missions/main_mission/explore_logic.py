@@ -49,6 +49,7 @@ from nidar_autonomy.exploration_policy import (
 from nidar_autonomy.frontier_detector import detect_frontiers
 from nidar_autonomy.geometry import wrap
 import heapq
+import random
 
 Point = Tuple[float, float]
 Cell = Tuple[int, int]
@@ -108,6 +109,15 @@ class ExploreConfig:
     # frontier this close to a goal already reached (Main Mission (Sim)
     # 2026-10-21 ping-ponged between two such goals).
     reached_radius_m: float = 0.75
+    # Exploration strategy: "frontier" (free-space frontiers, A* over the
+    # clearance grid) or "grid" (the rulebook's 1 m modular grid: cells,
+    # open/wall/unknown cell edges, paths through cell centres -- GridExplorer).
+    explore_mode: str = "frontier"
+    grid_cell_m: float = 1.0  # rulebook: modular 1 m grid, 1 m corridors, 2x2 m rooms
+    grid_min_wall_cells: int = 30  # occupied map cells needed before the lattice phase is estimated
+    grid_rot_search_deg: float = 4.0  # +- search around the entry heading for the grid's rotation
+    grid_info_weight: float = 0.6  # metres of path one unknown cell edge is worth
+    grid_hysteresis_m: float = 1.0  # stay with the current target unless another is this much better
 
 
 @dataclass(frozen=True)
@@ -747,3 +757,264 @@ __all__ = [
     "Choice", "EntryPose", "ExploreConfig", "Explorer", "FollowCommand", "FollowConfig",
     "PathFollower", "PlanningGrid", "normalize_grid", "path_length", "plan_path", "wrap",
 ]
+
+
+# ------------------------------------------------------------------ grid explorer
+#
+# kp's question (2026-11-25): explore "square by square". The rulebook arena is
+# a modular 1 m grid (1 m corridors, 2x2 m rooms), so the explored space can be
+# reduced to 1 m cells with walls on their edges. GridExplorer infers that grid
+# from the SLAM map (rotation and phase from where the walls are), classifies
+# every cell edge as open / wall / unknown, and sends the drone along open edges
+# through cell centres to the nearest cell that still has unknown edges. The
+# PathFollower flies the centre-to-centre polyline (it slows at corners), and
+# every replan picks the next cell, so straight runs flow and turns are clean.
+
+OPEN, WALL, UNKNOWN = 1, 2, 0
+_EDGE_DIRS = ((1, 0), (-1, 0), (0, 1), (0, -1))
+
+
+@dataclass(frozen=True)
+class Lattice:
+    """Cell (i, j) centre = origin + i * axis_a + j * axis_s; axis_a points
+    into the arena (the entry heading, corrected by the walls' rotation)."""
+
+    ox: float
+    oy: float
+    yaw: float
+    cell_m: float = 1.0
+
+    def centre(self, c: Tuple[int, int]) -> Point:
+        ca, sa = math.cos(self.yaw), math.sin(self.yaw)
+        a, s = c[0] * self.cell_m, c[1] * self.cell_m
+        return (self.ox + a * ca - s * sa, self.oy + a * sa + s * ca)
+
+    def coords(self, p: Point) -> Tuple[float, float]:
+        ca, sa = math.cos(self.yaw), math.sin(self.yaw)
+        dx, dy = p[0] - self.ox, p[1] - self.oy
+        return ((dx * ca + dy * sa) / self.cell_m, (-dx * sa + dy * ca) / self.cell_m)
+
+    def index(self, p: Point) -> Tuple[int, int]:
+        a, s = self.coords(p)
+        return (int(math.floor(a + 0.5)), int(math.floor(s + 0.5)))
+
+
+def _circ_peak(values: Sequence[float], bins: int = 40) -> Tuple[float, float]:
+    """Peak (0..1) and its height in a circular histogram of values mod 1
+    (3-bin smoothing), refined to the circular mean of the values within
+    +-0.15 of the peak bin (map cells are 0.1 m: a 1-cell-thick wall puts
+    its samples on both sides of the true line)."""
+    h = [0.0] * bins
+    for v in values:
+        h[int((v % 1.0) * bins) % bins] += 1.0
+    sm = [h[(k - 1) % bins] + 2 * h[k] + h[(k + 1) % bins] for k in range(bins)]
+    k = max(range(bins), key=lambda i: sm[i])
+    centre = (k + 0.5) / bins
+    sx = sy = 0.0
+    for v in values:
+        d = ((v - centre + 0.5) % 1.0) - 0.5
+        if abs(d) <= 0.15:
+            sx += math.cos(2 * math.pi * v)
+            sy += math.sin(2 * math.pi * v)
+    peak = centre if sx == 0 and sy == 0 else (math.atan2(sy, sx) / (2 * math.pi)) % 1.0
+    return (peak, sm[k])
+
+
+def infer_lattice(grid: "PlanningGrid", entry: EntryPose, cfg: ExploreConfig) -> Lattice:
+    """The 1 m grid in the map frame. Walls sit on cell boundaries, so the
+    wall cells' coordinates along both grid axes cluster at one phase (mod 1 m);
+    cell centres are half a cell from it. Rotation: the entry heading +- a few
+    degrees, whichever makes the clusters sharpest. Without enough walls yet:
+    centres on the entry pose (the drone is placed facing into the entry)."""
+    cell = cfg.grid_cell_m
+    walls = []
+    for i in range(grid.width * grid.height):
+        if grid.occupied[i]:
+            x, y = grid.center((i % grid.width, i // grid.width))
+            if entry.ahead(x, y) > -0.5 and math.hypot(x - entry.x, y - entry.y) < cfg.max_range_m:
+                walls.append((x - entry.x, y - entry.y))
+    if len(walls) < cfg.grid_min_wall_cells:
+        return Lattice(entry.x, entry.y, entry.yaw, cell)
+    # Dither each wall cell over its own square (seeded: same map -> same
+    # grid): map cells sit on a 0.1 m raster aligned with the map axes, which
+    # otherwise makes the un-rotated candidate look sharpest whatever the
+    # walls' real rotation (synthetic 3 deg test, 2026-11-25).
+    rng = random.Random(0)
+    per = max(1, min(4, 6000 // len(walls)))
+    stride = max(1, len(walls) // 6000)
+    half = grid.res / 2
+    pts = [(x + rng.uniform(-half, half), y + rng.uniform(-half, half)) for x, y in walls[::stride] for _ in range(per)]
+    best = None
+    steps = max(0, int(round(cfg.grid_rot_search_deg)))
+    for k in sorted(range(-steps, steps + 1), key=abs):  # ties keep the entry heading
+        yaw = entry.yaw + math.radians(k)
+        ca, sa = math.cos(yaw), math.sin(yaw)
+        a_vals = [(dx * ca + dy * sa) / cell for dx, dy in pts]
+        s_vals = [(-dx * sa + dy * ca) / cell for dx, dy in pts]
+        pa, ha = _circ_peak(a_vals)
+        ps, hs = _circ_peak(s_vals)
+        score = ha + hs
+        if best is None or score > best[0]:
+            best = (score, yaw, pa, ps)
+    _, yaw, pa, ps = best
+    # centres = boundary phase + 0.5; cell (0, 0) = the centre nearest the entry pose
+    ca0 = (pa + 0.5) % 1.0
+    cs0 = (ps + 0.5) % 1.0
+    a0 = ca0 if ca0 <= 0.5 else ca0 - 1.0
+    s0 = cs0 if cs0 <= 0.5 else cs0 - 1.0
+    ca, sa = math.cos(yaw), math.sin(yaw)
+    ox = entry.x + (a0 * ca - s0 * sa) * cell
+    oy = entry.y + (a0 * sa + s0 * ca) * cell
+    return Lattice(ox, oy, yaw, cell)
+
+
+def classify_edge(grid: "PlanningGrid", lat: Lattice, c: Tuple[int, int], d: Tuple[int, int]) -> int:
+    """OPEN: the centre-to-centre segment is traversable (free, clear of
+    walls by the hard clearance, in bounds). WALL: wall cells across the shared
+    boundary (thick, ragged Cartographer walls included). Otherwise UNKNOWN."""
+    p = lat.centre(c)
+    q = lat.centre((c[0] + d[0], c[1] + d[1]))
+    n = 20
+    all_free = True
+    for k in range(n + 1):
+        x = p[0] + (q[0] - p[0]) * k / n
+        y = p[1] + (q[1] - p[1]) * k / n
+        cc = grid.cell((x, y))
+        if not grid.free(cc):
+            all_free = False
+            break
+    if all_free:
+        return OPEN
+    # wall test: sample a band across the boundary midpoint
+    mx, my = (p[0] + q[0]) / 2, (p[1] + q[1]) / 2
+    ux, uy = (q[0] - p[0]) / lat.cell_m, (q[1] - p[1]) / lat.cell_m
+    vx, vy = -uy, ux
+    rows_hit = 0
+    half = 0.35 * lat.cell_m
+    t = -half
+    while t <= half + 1e-9:
+        hit = False
+        for w in (-0.15, -0.05, 0.05, 0.15):
+            x = mx + vx * t + ux * w
+            y = my + vy * t + uy * w
+            cc = grid.cell((x, y))
+            if grid.inside(cc) and grid.occupied[cc[1] * grid.width + cc[0]]:
+                hit = True
+                break
+        rows_hit += hit
+        t += 0.1
+    return WALL if rows_hit >= 3 else UNKNOWN
+
+
+@dataclass
+class GridExplorer:
+    """Same interface as Explorer (record_pose, arrived, fail, choose, goal,
+    frontier_count), selected with ExploreConfig.explore_mode = "grid"."""
+
+    cfg: ExploreConfig
+    goal: Optional[Point] = None
+    frontier_count: int = 0
+    reached: List[Point] = field(default_factory=list)
+    failures: Dict[Tuple[int, int], int] = field(default_factory=dict)
+    lattice: Optional[Lattice] = None
+    edges: Dict[Tuple[Tuple[int, int], Tuple[int, int]], int] = field(default_factory=dict)
+
+    def record_pose(self, x: float, y: float) -> None:
+        pass
+
+    def arrived(self, goal: Point) -> None:
+        self.reached.append(goal)
+        if self.goal == goal:
+            self.goal = None
+
+    def fail(self, goal: Point) -> None:
+        if self.lattice is not None:
+            k = self.lattice.index(goal)
+            self.failures[k] = self.failures.get(k, 0) + 1
+        if self.goal == goal:
+            self.goal = None
+
+    def _in_arena(self, entry: EntryPose, c: Tuple[int, int]) -> bool:
+        x, y = self.lattice.centre(c)
+        return in_bounds(entry, x, y, self.cfg)
+
+    def _edge(self, grid: "PlanningGrid", c: Tuple[int, int], d: Tuple[int, int]) -> int:
+        key = (c, d)
+        v = self.edges.get(key)
+        if v is None:
+            v = classify_edge(grid, self.lattice, c, d)
+            self.edges[key] = v
+        return v
+
+    def choose(self, grid_dict: dict, pose: Point, entry: EntryPose, grid: Optional[PlanningGrid] = None) -> Optional[Choice]:
+        c = self.cfg
+        grid = grid or PlanningGrid(grid_dict, c, entry)
+        self.lattice = infer_lattice(grid, entry, c)
+        self.edges = {}
+        start = self.lattice.index(pose)
+        # BFS over open edges from the drone's cell
+        dist = {start: 0}
+        prev: Dict[Tuple[int, int], Tuple[int, int]] = {}
+        queue = [start]
+        head = 0
+        limit = int(2 * c.max_range_m / c.grid_cell_m) + 2
+        while head < len(queue):
+            cur = queue[head]
+            head += 1
+            for d in _EDGE_DIRS:
+                nxt = (cur[0] + d[0], cur[1] + d[1])
+                if nxt in dist or abs(nxt[0] - start[0]) > limit or abs(nxt[1] - start[1]) > limit:
+                    continue
+                if not self._in_arena(entry, nxt):
+                    continue
+                if self._edge(grid, cur, d) == OPEN:
+                    dist[nxt] = dist[cur] + 1
+                    prev[nxt] = cur
+                    queue.append(nxt)
+        # candidates: reachable cells with an unknown edge into the arena
+        cands = []
+        for cell_ in queue:
+            unknown = 0
+            for d in _EDGE_DIRS:
+                nb = (cell_[0] + d[0], cell_[1] + d[1])
+                if not self._in_arena(entry, nb):
+                    continue
+                if self._edge(grid, cell_, d) == UNKNOWN:
+                    unknown += 1
+            if unknown == 0:
+                continue
+            centre = self.lattice.centre(cell_)
+            if any(math.hypot(centre[0] - rx, centre[1] - ry) < 0.5 * c.grid_cell_m for rx, ry in self.reached):
+                continue
+            if self.failures.get(cell_, 0) >= c.max_failures:
+                continue
+            if dist[cell_] == 0:
+                # the drone's own cell: whatever it can see from here it has seen
+                self.reached.append(centre)
+                continue
+            cost = dist[cell_] * c.grid_cell_m - c.grid_info_weight * unknown
+            if self.goal is not None and math.hypot(centre[0] - self.goal[0], centre[1] - self.goal[1]) < 0.5 * c.grid_cell_m:
+                cost -= c.grid_hysteresis_m
+            cands.append((cost, cell_))
+        self.frontier_count = len(cands)
+        if not cands:
+            self.goal = None
+            return None
+        cands.sort()
+        target = cands[0][1]
+        chain = [target]
+        while chain[-1] != start:
+            chain.append(prev[chain[-1]])
+        chain.reverse()
+        path = [pose] + [self.lattice.centre(k) for k in chain[1:]]
+        # drop collinear centres so the follower sees straight runs as one leg
+        merged = [path[0]]
+        for k in range(1, len(path) - 1):
+            a, b, q = merged[-1], path[k], path[k + 1]
+            cross = (b[0] - a[0]) * (q[1] - b[1]) - (b[1] - a[1]) * (q[0] - b[0])
+            if abs(cross) > 1e-6:
+                merged.append(b)
+        merged.append(path[-1])
+        goal = self.lattice.centre(target)
+        self.goal = goal
+        return Choice(goal=goal, path=merged, frontier_count=len(cands))
