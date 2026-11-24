@@ -14,8 +14,12 @@ drone spawns at the world origin facing +y into the maze):
     line, i.e. on the 2 ft x 2 ft launch area just outside the arena;
   - the arena spans x = -0.5 .. 14.5 m, y = 0.5 .. 15.5 m.
 
-Survivors (S1..S6) are drawn as standing cylinders (1.7 m, orange) where the
-figure puts the red dots; pass --no-survivors to leave them out.
+Survivors (S1..S6): their positions stay in the JSON, but by default the
+world has NO survivor models -- the 0.2 m orange cylinders were solid
+obstacles inside the 2 m rooms and the drone hit S1 (Gazebo run
+20261124_073845-annex5: centre 0.50 m from S1's axis, then crash disarm).
+Pass --survivors to add them back (to be replaced later by human/dummy-sized
+obstacles once flight is clean).
 
     python3 sim/tools/make_annex5_world.py               # write the SDF
     python3 sim/tools/make_annex5_world.py --png out.png # also draw a check image (needs Pillow)
@@ -96,7 +100,7 @@ MAT_SURVIVOR = """<material>
           </material>"""
 
 
-def build_sdf(maze: dict, survivors: bool = True) -> str:
+def build_sdf(maze: dict, survivors: bool = False) -> str:
     tmpl = open(WORLD_TEMPLATE, encoding="utf-8").read()
     head = tmpl[tmpl.index("<sdf"):tmpl.index('<model name="maze">')]
     head = head.replace('<world name="nidar_sim">', '<world name="nidar_annex5">', 1)
@@ -154,11 +158,11 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("-o", "--out", default=OUT)
     ap.add_argument("--png", help="also draw a top-view check image here")
-    ap.add_argument("--no-survivors", action="store_true")
+    ap.add_argument("--survivors", action="store_true", help="add the S1-S6 cylinders (solid obstacles)")
     args = ap.parse_args()
     maze = load()
     with open(args.out, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(build_sdf(maze, survivors=not args.no_survivors))
+        fh.write(build_sdf(maze, survivors=args.survivors))
     print("world:", os.path.abspath(args.out), f"({len(wall_boxes(maze))} wall panels)")
     if args.png:
         draw_png(maze, args.png)
