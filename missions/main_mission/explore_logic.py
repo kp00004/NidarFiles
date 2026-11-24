@@ -1020,6 +1020,17 @@ class GridExplorer:
         dist = {start: 0}
         prev: Dict[Tuple[int, int], Tuple[int, int]] = {}
         queue = [start]
+        if not grid.free(grid.cell(self.lattice.centre(start))):
+            # the drone's own square isn't traversable on the map (e.g. the
+            # launch spot outside the entry, not 'seen free' any more; real
+            # Gazebo maps 2026-11-25): start from the neighbours it can fly to
+            for d in _EDGE_DIRS:
+                nb = (start[0] + d[0], start[1] + d[1])
+                if (self._in_arena(entry, nb) and grid.free(grid.cell(self.lattice.centre(nb)))
+                        and self._edge(grid, start, d) != WALL and grid.sees(pose, self.lattice.centre(nb))):
+                    dist[nb] = 1
+                    prev[nb] = start
+                    queue.append(nb)
         head = 0
         limit = int(2 * c.max_range_m / c.grid_cell_m) + 2
         while head < len(queue):
@@ -1043,6 +1054,9 @@ class GridExplorer:
                 nb = (cell_[0] + d[0], cell_[1] + d[1])
                 if not self._in_arena(entry, nb):
                     continue
+                nx, ny = self.lattice.centre(nb)
+                if entry.ahead(nx, ny) < c.entry_funnel_depth_m:
+                    continue  # the launch spot outside the entry: nothing to explore there
                 if self._edge(grid, cell_, d) == UNKNOWN:
                     unknown += 1
             if unknown == 0:

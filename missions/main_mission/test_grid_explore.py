@@ -188,3 +188,15 @@ def test_follower_pauses_at_a_junction_point_on_a_straight_run():
     _, t_plain = _fly(PathFollower(FollowConfig(lookahead_m=0.6, yaw_mode="hold", corner_dwell_s=0.8)), path)
     _, t_junc = _fly(f, path, dwell_at=[(2.0, 0.0)])
     assert 0.35 <= t_junc - t_plain <= 1.3  # part of the pause is spent closing the last 0.2 m onto the point
+
+
+def test_start_square_not_free_still_finds_a_target():
+    """The launch spot outside the entry is unknown on the map: the BFS
+    starts from the reachable neighbours instead (real Gazebo maps)."""
+    free = [(0.5, -0.5, 2.5, 0.5)]  # hall unknown, only the corridor seen
+    walls = [((0.5, -1.5), (0.5, -0.5)), ((0.5, 0.5), (0.5, 1.5)), ((0.5, -0.5), (2.5, -0.5)), ((0.5, 0.5), (2.5, 0.5))]
+    m = make_map(-1.5, -2.0, 6.5, 2.0, free, walls)
+    g = grid_of(m)
+    ex = GridExplorer(CFG)
+    ch = ex.choose(m, (0.0, 0.0), ENTRY, g)
+    assert ch is not None and abs(ch.goal[0] - 2.0) < 0.15
