@@ -115,6 +115,11 @@ class MainConfig:
     transform_scale_smoothing: float = 0.1
     # Until the scale has been fitted transform_calibrated_fits times the
     # setpoints can be ~0.2-0.3 m off (2D sim): fly the first metres slowly.
+    # Learn the map->local ROTATION only while the heading is steady: the
+    # SLAM heading is matched to an FCU heading up to ~0.2 s apart, so in a
+    # 30 deg/s turn the rotation estimate swung +-6 deg -- 0.3-0.8 m of
+    # setpoint error 10-15 m from the start (Annexure 5 2D sim, 2026-11-25).
+    transform_yaw_learn_max_rate_rps: float = math.radians(8)
     transform_calibrated_fits: int = 15
     calibration_speed_mps: float = 0.25
     mode_confirm_timeout_s: float = 5.0
@@ -161,11 +166,12 @@ class SimilarityTransform2D:
         self.initialized = False
         self._pairs.clear()
 
-    def update(self, now: float, mx: float, my: float, myaw: float, lx: float, ly: float, lyaw: float) -> None:
+    def update(self, now: float, mx: float, my: float, myaw: float, lx: float, ly: float, lyaw: float,
+               learn_yaw: bool = True) -> None:
         dyaw = wrap(lyaw - myaw)
         if not self.initialized:
             self.yaw = dyaw
-        else:
+        elif learn_yaw:
             self.yaw = wrap(self.yaw + self.smoothing * wrap(dyaw - self.yaw))
         if self.fit_scale:
             self._pairs.append((now, mx, my, lx, ly))
@@ -625,10 +631,12 @@ class MainMission:
         # the FCU pose from when the SLAM pose was valid (its age)
         lx, ly, lyaw = self._local_at(now - (seen.slam_age_s or 0.0)) or (snap.position[0], snap.position[1], snap.yaw)
         turning = False
+        yaw_rate = 0.0
         if self._last_local_yaw is not None:
             then, yaw_then = self._last_local_yaw
             if now > then:
-                turning = abs(wrap(lyaw - yaw_then)) / (now - then) > c.transform_max_yaw_rate_rps
+                yaw_rate = abs(wrap(lyaw - yaw_then)) / (now - then)
+                turning = yaw_rate > c.transform_max_yaw_rate_rps
         self._last_local_yaw = (now, lyaw)
         tr = self._transform
         if tr.initialized and turning:
@@ -649,7 +657,7 @@ class MainMission:
                     self._jump_since = None
                 return
         self._jump_since = None
-        tr.update(now, mx, my, myaw, lx, ly, lyaw)
+        tr.update(now, mx, my, myaw, lx, ly, lyaw, learn_yaw=yaw_rate <= c.transform_yaw_learn_max_rate_rps)
 
     def _goto_map(self, target, yaw: float) -> Action:
         lx, ly, lyaw = self._transform.apply(target[0], target[1], yaw)

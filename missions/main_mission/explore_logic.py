@@ -305,6 +305,17 @@ class PlanningGrid:
             worst = min(worst, self.clearance[i])
         return worst
 
+    def sees(self, a: Point, b: Point, step_m: float = 0.05) -> bool:
+        """No wall cell on the straight line a -> b (unknown does not block a
+        LiDAR's view of a frontier)."""
+        n = max(1, math.ceil(math.hypot(b[0] - a[0], b[1] - a[1]) / step_m))
+        for k in range(1, n):
+            q = (a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n)
+            c = self.cell(q)
+            if self.inside(c) and self.occupied[c[1] * self.width + c[0]]:
+                return False
+        return True
+
     def reachable_from(self, p: Point, snap_m: float) -> Dict[Cell, None]:
         """Every free cell connected to p's nearest free cell, with A*'s moves
         (8-connected, no diagonal squeeze between blocked cells)."""
@@ -528,7 +539,12 @@ class Explorer:
 
 
 def _nearest_reachable(grid: PlanningGrid, reachable: Dict[Cell, None], p: Point, radius_m: float) -> Optional[Point]:
-    """The reachable cell centre closest to p, within radius_m."""
+    """The reachable cell centre closest to p, within radius_m, that can SEE
+    p (no wall cell on the straight line; unknown is fine). Otherwise the
+    nearest reachable cell can be on the far side of a wall: the drone flies
+    there, can't look through it, marks the frontier reached, and runs out
+    of frontiers (Gazebo Annexure 5, 2026-11-25: goals ping-ponged near the
+    entry, 'map complete' at 80 s)."""
     c0 = grid.cell(p)
     reach = math.ceil(radius_m / grid.res)
     best = None
@@ -538,7 +554,7 @@ def _nearest_reachable(grid: PlanningGrid, reachable: Dict[Cell, None], p: Point
             if c in reachable:
                 q = grid.center(c)
                 d = math.hypot(q[0] - p[0], q[1] - p[1])
-                if d <= radius_m and (best is None or d < best[0]):
+                if d <= radius_m and (best is None or d < best[0]) and grid.sees(q, p):
                     best = (d, q)
     return None if best is None else best[1]
 
