@@ -42,6 +42,7 @@ from explore_logic import (
     EntryPose,
     ExploreConfig,
     Explorer,
+    GridExplorer,
     FollowConfig,
     PathFollower,
     PlanningGrid,
@@ -269,7 +270,7 @@ class MainMission:
         # with the FCU pose from the same moment (its age), not the newest.
         self._local_history: deque = deque(maxlen=150)
         self._jump_since: Optional[float] = None
-        self._explorer = Explorer(config.explore)
+        self._explorer = GridExplorer(config.explore) if config.explore.explore_mode == "grid" else Explorer(config.explore)
         self._follower = PathFollower(config.follow)
         self._last_plan = -math.inf
         self._empty_cycles = 0
@@ -532,7 +533,7 @@ class MainMission:
                     self._follower.clear()
                 else:
                     self._empty_cycles = 0
-                    self._follower.set_path(choice.path, now)
+                    self._follower.set_path(choice.path, now, choice.dwell_at)
                     shown = self._shown_goal
                     if shown is None or math.hypot(choice.goal[0] - shown[0], choice.goal[1] - shown[1]) > 0.5:
                         # the detail line goes out over the radio: only on a new goal

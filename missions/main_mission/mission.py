@@ -25,6 +25,7 @@ vehicle instead of killing the node.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import os
 import sys
@@ -116,12 +117,22 @@ def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S")
 
 
+def with_explore_mode(config: MainConfig, mode: str) -> MainConfig:
+    """`config` with explore_mode set; "grid" also turns on the brief scan
+    pauses at turns, junctions and the frontier square (kp, 2026-11-25)."""
+    if mode == "frontier":
+        return config
+    explore = dataclasses.replace(config.explore, explore_mode=mode)
+    follow = dataclasses.replace(config.follow, corner_dwell_s=0.7, goal_dwell_s=0.7)
+    return dataclasses.replace(config, explore=explore, follow=follow)
+
+
 class MainMissionNode(Node):
-    def __init__(self, sim: bool) -> None:
+    def __init__(self, sim: bool, explore_mode: str = "frontier") -> None:
         self._sim = sim
         self._mission_id = "main_mission_sim" if sim else "main_mission"
         super().__init__(f"{self._mission_id}_mission")
-        self._config = CONFIG_SIM if sim else CONFIG
+        self._config = with_explore_mode(CONFIG_SIM if sim else CONFIG, explore_mode)
         self._lock = threading.RLock()
         self._mission = MainMission(self._config, self._mission_id)
         # The sim's /mavros/state can arrive seconds apart (slower than real
@@ -335,9 +346,11 @@ class MainMissionNode(Node):
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--sim", action="store_true", help="Main Mission (Sim): ArduPilot SITL in Gazebo")
+    parser.add_argument("--explore", choices=("frontier", "grid"), default=os.environ.get("NIDAR_EXPLORE", "frontier"),
+                        help="exploration strategy (default frontier; env NIDAR_EXPLORE)")
     args, ros_args = parser.parse_known_args()
     rclpy.init(args=[sys.argv[0]] + ros_args)
-    node = MainMissionNode(sim=args.sim)
+    node = MainMissionNode(sim=args.sim, explore_mode=args.explore)
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:
