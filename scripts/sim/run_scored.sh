@@ -42,10 +42,11 @@ case "$WORLD" in nidar_sim|annex5) ;; *) echo "unknown world: $WORLD"; exit 1 ;;
 RUN_DIR="$SIM_HOME/runs/$(date +%Y%m%d_%H%M%S)-$WORLD"
 mkdir -p "$RUN_DIR"
 say() { echo "[$(date +%H:%M:%S)] $*" | tee -a "$RUN_DIR/run.log"; }
-SIM_PID=""; GCS_PID=""; REC_PID=""
+SIM_PID=""; GCS_PID=""; REC_PID=""; MAP_PID=""
 
 stop_all() {
   [ -n "$REC_PID" ] && kill -INT "$REC_PID" 2>/dev/null
+  [ -n "$MAP_PID" ] && kill -INT "$MAP_PID" 2>/dev/null
   [ -n "$GCS_PID" ] && kill "$GCS_PID" 2>/dev/null
   if ! $KEEP; then
     # start_sim.sh runs under setsid: its process group holds everything it
@@ -108,6 +109,9 @@ set +u; source /opt/ros/jazzy/setup.bash >/dev/null 2>&1; set -u
 export PATH="/usr/bin:$PATH" GZ_CONFIG_PATH="/usr/share/gz${GZ_CONFIG_PATH:+:$GZ_CONFIG_PATH}"
 python3 "$NIDAR_DIR/sim/tools/score_run.py" --record "$RUN_DIR/run.csv" --maze "$WORLD" --auto-stop >"$RUN_DIR/score.out" 2>&1 &
 REC_PID=$!
+# the live Cartographer /map every 10 sim s, to replay the planner offline on the real map
+python3 "$NIDAR_DIR/sim/tools/record_maps.py" "$RUN_DIR/maps" --period 10 >"$RUN_DIR/maps.out" 2>&1 &
+MAP_PID=$!
 sleep 3
 
 # -- 5. START -----------------------------------------------------------------------------
@@ -147,6 +151,8 @@ say "mission end: $end_line (wall ${WALL_S}s)"
 for _ in $(seq 1 24); do kill -0 "$REC_PID" 2>/dev/null || break; sleep 5; done
 kill -0 "$REC_PID" 2>/dev/null && { kill -INT "$REC_PID"; sleep 5; }
 REC_PID=""
+[ -n "$MAP_PID" ] && { kill -INT "$MAP_PID" 2>/dev/null; sleep 2; }
+MAP_PID=""
 cp "$MLOG" "$RUN_DIR/" 2>/dev/null; cp "$SIM_LOG/radio_command_node.log" "$RUN_DIR/" 2>/dev/null
 grep -o 'main_mission_sim: [a-z_]* -- .*' "$MLOG" | uniq >"$RUN_DIR/mission_states.txt"
 cat "$RUN_DIR/score.out" | tee -a "$RUN_DIR/run.log"
@@ -157,7 +163,7 @@ p = os.path.join(d, "run.score.json")
 if not os.path.exists(p):
     print(f"VERDICT: NO SCORE -- {end}"); sys.exit()
 s = json.load(open(p))
-ok = end.startswith("main_mission_sim: complete") and s.get("returned")
+ok = end.startswith("main_mission_sim: complete") and s.get("returned") and s.get("seen_pct", 0) >= 70
 if not s.get("flew"):
     print(f"VERDICT: FAILED -- never left the ground | {end}"); sys.exit()
 print(f"VERDICT: {'OK' if ok else 'NOT OK'} | {s['maze']} | flight {s['flight_time_s']} s | "
