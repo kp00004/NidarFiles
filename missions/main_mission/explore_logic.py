@@ -140,6 +140,12 @@ class FollowConfig:
     # make the two frames disagree (Main Mission (Sim) 2026-10-21: a 50 deg/s
     # turn skewed the setpoints and the drone hit a wall).
     yaw_rate_max_rps: float = math.radians(30)
+    # "travel": nose turns towards the carrot (above). "hold": keep the
+    # heading the path started with and fly sideways/backwards -- the 360 deg
+    # LiDAR doesn't need the nose pointed, and every turn degrades 2D SLAM and
+    # the optical-flow EKF (Gazebo annex5 2026-11-25: constant turning, then
+    # SLAM error 0.26 -> 1.5 m and a wall hit).
+    yaw_mode: str = "travel"
     stuck_window_s: float = 12.0
     stuck_min_move_m: float = 0.4
 
@@ -646,7 +652,7 @@ class PathFollower:
         target = (carrot[0] + px, carrot[1] + py)
         if clear is not None and (px or py) and clear(pose, target) < c.los_clearance_m:
             target = carrot  # the push itself would take it out of sight
-        if math.hypot(carrot[0] - pose[0], carrot[1] - pose[1]) >= c.yaw_min_step_m:
+        if c.yaw_mode != "hold" and math.hypot(carrot[0] - pose[0], carrot[1] - pose[1]) >= c.yaw_min_step_m:
             want = math.atan2(carrot[1] - pose[1], carrot[0] - pose[0])
             dt = 0.0 if self._yaw_at is None else max(0.0, now - self._yaw_at)
             step = c.yaw_rate_max_rps * dt

@@ -97,6 +97,15 @@ class TestFollower:
             cmd = f.step(0.5 * t, (0.85, 0.0), 0.0, [])
         assert cmd.yaw == pytest.approx(math.atan2(0.85, 0.15))  # then holds the travel direction
 
+    def test_yaw_hold_keeps_the_heading_round_a_corner(self):
+        f = PathFollower(FollowConfig(lookahead_m=1.0, repulsion_radius_m=0.0, yaw_mode="hold"))
+        f.set_path([(0.0, 0.0), (1.0, 0.0), (1.0, 2.0)], 0.0)
+        f.step(0.0, (0.5, 0.0), 0.3, [])
+        for t in range(1, 12):
+            cmd = f.step(0.5 * t, (0.85, 0.0), 0.3, [])
+        assert cmd.target == pytest.approx((1.0, 0.85))  # still goes round the corner
+        assert cmd.yaw == pytest.approx(0.3)  # without turning the nose
+
     def test_stair_steps_are_not_corners(self):
         """A* 45 deg jogs (0.1 m) are not sharp turns: the carrot runs on."""
         f = PathFollower(FollowConfig(lookahead_m=0.6, repulsion_radius_m=0.0))
