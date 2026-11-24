@@ -48,11 +48,15 @@ stop_all() {
   [ -n "$REC_PID" ] && kill -INT "$REC_PID" 2>/dev/null
   [ -n "$GCS_PID" ] && kill "$GCS_PID" 2>/dev/null
   if ! $KEEP; then
-    [ -n "$SIM_PID" ] && kill -INT "$SIM_PID" 2>/dev/null
+    # start_sim.sh runs under setsid: its process group holds everything it
+    # started (incl. the socat restart loop), so signal the whole group
+    [ -n "$SIM_PID" ] && kill -INT -- "-$SIM_PID" 2>/dev/null
     sleep 5
+    [ -n "$SIM_PID" ] && kill -KILL -- "-$SIM_PID" 2>/dev/null
     pkill -INT -f 'gz sim.*nidar_main_mission|gz launch .*websocket|arducopter --model JSON|lib/nidar_autonomy/(radio_command_node|command_node|heartbeat_node)|missions/(hover|motor_test|main_mission)/mission\.py|cartographer_(node|occupancy_grid_node)|socat .*nidar_radio|mavros_node|parameter_bridge' 2>/dev/null
     sleep 3
-    pkill -KILL -f 'gz sim.*nidar_main_mission|arducopter --model JSON' 2>/dev/null
+    pkill -KILL -f 'gz sim.*nidar_main_mission|arducopter --model JSON|socat .*nidar_radio' 2>/dev/null
+    rm -f /tmp/nidar_radio
   fi
 }
 trap 'say "interrupted"; stop_all; exit 130' INT TERM
