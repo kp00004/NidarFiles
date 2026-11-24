@@ -243,12 +243,32 @@ class MainMissionNode(Node):
         if snap.fcu_connected:
             self._vehicle.ensure_ekf_origin(*EKF_ORIGIN)
         with self._lock:
-            self._run(self._mission.tick(self._mission_now(), snap, self._perception()))
+            seen = self._perception()
+            self._run(self._mission.tick(self._mission_now(), snap, seen))
+            if self._sim:
+                self._debug_line(snap, seen)
+
+    def _debug_line(self, snap, seen) -> None:
+        """Sim only, 2 Hz: what the mission believes (SLAM pose, FCU local
+        pose, map->local transform, last goto) -- compared against Gazebo
+        truth by sim/tools/score_run.py runs."""
+        now = self._mission_now()
+        if now - getattr(self, "_dbg_last", -1e9) < 0.5:
+            return
+        self._dbg_last = now
+        tr = self._mission._transform
+        f = lambda v: "None" if v is None else ",".join(f"{a:.3f}" for a in v)  # noqa: E731
+        local = None if snap.position is None or snap.yaw is None else (snap.position[0], snap.position[1], snap.yaw)
+        self.get_logger().info(
+            f"DBG t={now:.2f} state={self._mission.state} slam={f(seen.slam_pose)} local={f(local)} "
+            f"tr={tr.x:.3f},{tr.y:.3f},{tr.yaw:.3f},{tr.scale:.3f},{int(tr.initialized)} goto={f(getattr(self, '_dbg_goto', None))}"
+        )
 
     def _run(self, actions) -> None:
         self._log_change()
         for action in actions:
             if action.kind == "goto":
+                self._dbg_goto = action.value
                 self._vehicle.goto(*action.value)  # every tick: not logged
                 continue
             value = "" if action.value is None else action.value
