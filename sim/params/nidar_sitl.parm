@@ -24,6 +24,13 @@ EK3_RNG_USE_HGT 70
 # optical flow + rangefinder (SITL-simulated)
 FLOW_TYPE 10
 SIM_FLOW_ENABLE 1
+# SITL's flow came out ~14 % long on both axes (Gazebo annex5 2026-11-25: FCU
+# local positions / SLAM fitted scale 1.13-1.16), likely the sim deriving
+# flow from height above home (~1.05 m) while the EKF scales it with the
+# rangefinder (~1.22 m incl. the mount offset). Correct it at the sensor:
+# x (1 + FXSCALER/1000) = x 0.875. The real MTF-01 needs its own calibration.
+FLOW_FXSCALER -125
+FLOW_FYSCALER -125
 RNGFND1_TYPE 100
 RNGFND1_ORIENT 25
 RNGFND1_MIN_CM 5
