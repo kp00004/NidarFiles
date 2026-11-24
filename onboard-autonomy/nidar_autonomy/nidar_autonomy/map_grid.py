@@ -32,7 +32,13 @@ UNKNOWN, FREE, OCCUPIED = 0, 1, 2
 # Cartographer's grid starts a cell at 55 after one hit / 49 after one miss
 # and moves it a little per scan; 65 hid walls that were passed quickly
 # (seen live 2026-10-09: dotted walls).
-OCCUPIED_MIN = 60
+# Cartographer draws thin maze walls at 50-59 for a long time (Annexure 5
+# Gazebo maps, 2026-11-25: 1679 wall cells at 50-59 vs 183 at >= 70); 55
+# finds ~5 more true 1 m wall edges per map than 60 with no extra false walls
+# on a good map (free space stays <= FREE_MAX, so 46-54 is still unknown).
+# 55 = one hit, so a single stray hit shows; the arena grid's edge rule
+# (WALL_MIN_FRACTION of the edge) keeps those from becoming 1 m walls.
+OCCUPIED_MIN = 55
 FREE_MAX = 45
 
 MAP_ROWS_TYPE = 0x8001
