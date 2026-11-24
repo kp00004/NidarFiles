@@ -21,4 +21,10 @@ TRAJECTORY_BUILDER_2D.missing_data_ray_length = 3.
 TRAJECTORY_BUILDER_2D.use_imu_data = false
 TRAJECTORY_BUILDER_2D.use_online_correlative_scan_matching = true
 
+-- No global loop closure: in a maze of identical 1 m corridors the pose graph
+-- "closed the loop" onto the wrong corridor and shifted/rotated the map mid-flight
+-- (Gazebo annex5 2026-11-25: SLAM error 0.3 -> 1.45 m, ~36 deg, then a wall hit).
+-- Local scan matching alone drifts slowly over a 10 min flight in a 15 m arena.
+POSE_GRAPH.optimize_every_n_nodes = 0
+
 return options

@@ -91,7 +91,7 @@ class MainConfig:
     map_stale_s: float = 5.0
     slam_stale_s: float = 1.5
     slam_lost_land_s: float = 6.0
-    max_map_local_jump_m: float = 1.5  # map->local transform jump treated as SLAM failure
+    max_map_local_jump_m: float = 0.6  # map->local residual jump = a SLAM/flow fault (1.5 let a 1.45 m loop-closure jump steer the drone into a wall, Gazebo annex5 2026-11-25)
     # The SLAM pose lags the FCU's pose (LiDAR rate + scan matching), so while
     # the heading changes the two disagree: don't learn the transform then,
     # and only believe a jump that lasts (2026-10-21 sim crash: a lagged 50
