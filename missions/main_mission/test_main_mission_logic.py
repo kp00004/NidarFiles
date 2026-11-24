@@ -50,7 +50,7 @@ def airborne(cfg=CFG):
     assert m.state == TAKING_OFF
     actions = m.tick(3.0, snap(mode=GUIDED, armed=True, pos=(0, 0, 0.95)), seen())
     assert m.state == EXPLORING
-    assert actions[0] == Action("set_speed", CFG.cruise_speed_mps)
+    assert actions[0] == Action("set_speed", min(CFG.cruise_speed_mps, CFG.calibration_speed_mps))
     assert actions[1].kind == "goto"
     return m
 
@@ -289,3 +289,41 @@ class TestSlamLag:
             x_now = 0.05 * i
             m.tick(t, flying(pos=(x_now, 0.0, 1.0)), seen(pose=(x_now - 0.3, 0.0, 0.0), age=0.6))
         assert abs(m._transform.x) < 0.05 and abs(m._transform.y) < 0.05
+
+
+class TestSimilarityTransform:
+    """Optical flow over-reads distance (~25 % in SITL): the map->local
+    transform fits that scale, so setpoints stay right far from where the
+    offset was learnt (2026-11-25)."""
+
+    def _feed(self, tr, scale, yaw, off, pts):
+        c, s = math.cos(yaw), math.sin(yaw)
+        for k, (mx, my) in enumerate(pts):
+            lx = scale * (c * mx - s * my) + off[0]
+            ly = scale * (s * mx + c * my) + off[1]
+            tr.update(k * 0.2, mx, my, 0.3, lx, ly, 0.3 + yaw)
+
+    def test_learns_the_flow_scale(self):
+        from main_mission_logic import SimilarityTransform2D
+        tr = SimilarityTransform2D(smoothing=0.3, window_s=8.0, min_spread_m=0.5, scale_smoothing=0.2)
+        pts = [(0.1 * k, 0.05 * k) for k in range(40)]  # 4 m along a line, 0.2 s apart
+        self._feed(tr, 1.25, 0.4, (2.0, -1.0), pts)
+        assert tr.scale == pytest.approx(1.25, abs=0.03)
+        # a far setpoint lands where the FCU really is for that map point
+        lx, ly, _ = tr.apply(5.0, 2.0, 0.0)
+        c, s = math.cos(0.4), math.sin(0.4)
+        assert lx == pytest.approx(1.25 * (c * 5.0 - s * 2.0) + 2.0, abs=0.15)
+        assert ly == pytest.approx(1.25 * (s * 5.0 + c * 2.0) - 1.0, abs=0.15)
+
+    def test_inverse_round_trip(self):
+        from main_mission_logic import SimilarityTransform2D
+        tr = SimilarityTransform2D(smoothing=0.3)
+        tr.yaw, tr.x, tr.y, tr.scale, tr.initialized = 0.7, 1.5, -2.0, 1.2, True
+        mx, my, myaw = tr.inverse(*tr.apply(3.0, -1.0, 0.2))
+        assert (mx, my, myaw) == pytest.approx((3.0, -1.0, 0.2), abs=1e-9)
+
+    def test_no_scale_from_a_hover(self):
+        from main_mission_logic import SimilarityTransform2D
+        tr = SimilarityTransform2D(smoothing=0.3, min_spread_m=0.5)
+        self._feed(tr, 1.25, 0.0, (0.0, 0.0), [(0.01 * (k % 3), 0.0) for k in range(30)])
+        assert tr.scale == 1.0  # a few cm of jitter says nothing about scale

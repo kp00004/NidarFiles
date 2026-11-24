@@ -40,6 +40,11 @@ from main_mission_logic import (  # noqa: E402
 from nidar_autonomy.vehicle_snapshot import VehicleSnapshot  # noqa: E402
 
 WORLD_SDF = os.path.join(_HERE, "..", "..", "sim", "worlds", "nidar_sim.sdf")
+# Rulebook Ver 2.2 Annexure 5 reference arena (sim/tools/make_annex5_world.py):
+# 15 m x 15 m, 1 m corridors, entry gap at x -0.5..0.5 on y = 0.5, spawn (0, 0) facing +y.
+ANNEX5_SDF = os.path.join(_HERE, "..", "..", "sim", "worlds", "nidar_annex5.sdf")
+ANNEX5_BOUNDS = (-3.0, -4.0, 17.0, 18.0)  # world box incl. the hall south of the entry
+ANNEX5_ARENA = (-0.4, 0.6, 14.4, 15.4)  # coverage box: inside the outer walls
 Rect = Tuple[float, float, float, float]
 
 
@@ -74,10 +79,17 @@ class SimResult:
 class Sim2D:
     RES = 0.1
     BOUNDS = (-8.0, -4.0, 8.0, 14.0)  # world x_min, y_min, x_max, y_max -- includes a "hall" south of the entry
+    ARENA = (-6.9, -0.9, 6.9, 12.9)  # coverage box (inside the arena walls)
 
     def __init__(self, walls: List[Rect], start=(0.0, 0.0), start_yaw=math.pi / 2,
                  drift_mps=(0.004, -0.003), speed_mps=0.5, lidar_range_m=6.0,
-                 body_radius_m=0.2, slam_lag_s=0.6, flow_scale=1.25) -> None:
+                 body_radius_m=0.2, slam_lag_s=0.6, flow_scale=1.25,
+                 bounds: Optional[Tuple[float, float, float, float]] = None,
+                 arena: Optional[Tuple[float, float, float, float]] = None) -> None:
+        if bounds is not None:
+            self.BOUNDS = bounds
+        if arena is not None:
+            self.ARENA = arena
         self.walls = walls
         self.start = start
         self.start_yaw = start_yaw
@@ -273,8 +285,9 @@ class Sim2D:
     def coverage(self) -> float:
         """Mapped fraction of the free cells inside the arena walls."""
         free = mapped = 0
-        for r in range(self._row(-0.9), self._row(12.9) + 1):
-            for c in range(self._col(-6.9), self._col(6.9) + 1):
+        ax0, ay0, ax1, ay1 = self.ARENA
+        for r in range(self._row(ay0), self._row(ay1) + 1):
+            for c in range(self._col(ax0), self._col(ax1) + 1):
                 i = r * self.w + c
                 if not self.occ[i]:
                     free += 1

@@ -16,7 +16,7 @@ Gazebo (Main Mission (Sim)); only MainConfig values differ (mission.py).
 Two position frames: the SLAM map (Cartographer: plans, frontiers, the
 entry) and the FCU's local frame (setpoints). They drift apart (optical-flow
 EKF vs scan matching), so the map->local transform is re-estimated every
-tick from both live poses (geometry.RigidTransform2D, smoothed) -- the
+tick from both live poses (SimilarityTransform2D below: rotation + offset smoothed, flow scale fitted) -- the
 approach gps_denied's path follower used against PX4.
 
 Safety rules (on top of hover's, which are kept as-is):
@@ -48,7 +48,7 @@ from explore_logic import (
     path_length,
     plan_path,
 )
-from nidar_autonomy.geometry import RigidTransform2D, wrap
+from nidar_autonomy.geometry import wrap
 from nidar_autonomy.vehicle_snapshot import VehicleSnapshot
 
 GUIDED = "GUIDED"
@@ -101,6 +101,22 @@ class MainConfig:
     # flow's scale error makes the true offset change as the drone moves.
     transform_smoothing: float = 0.3  # 2D sim sweep with 25 % flow scale error: 0.05 hit walls, 0.3 cleared them
     transform_jump_confirm_s: float = 1.0
+    # Fit the map->local SCALE too (optical flow over/under-reads distance:
+    # SITL in Gazebo ~25 %, the real MTF-01 is never calibrated perfectly).
+    # A rigid transform can't hold a scale error, so the further the drone
+    # flies from where the offset was last learnt, the more every setpoint is
+    # off -- across a 1 m corridor that is a wall strike (Annexure 5 2D sim,
+    # 2026-11-25). Least squares over the last transform_window_s of paired
+    # SLAM/FCU positions, only once they spread over transform_min_spread_m.
+    transform_fit_scale: bool = True
+    transform_window_s: float = 8.0
+    transform_min_spread_m: float = 0.5
+    transform_scale_bounds: Tuple[float, float] = (0.6, 1.6)
+    transform_scale_smoothing: float = 0.1
+    # Until the scale has been fitted transform_calibrated_fits times the
+    # setpoints can be ~0.2-0.3 m off (2D sim): fly the first metres slowly.
+    transform_calibrated_fits: int = 15
+    calibration_speed_mps: float = 0.25
     mode_confirm_timeout_s: float = 5.0
     arm_timeout_s: float = 15.0
     takeoff_ack_timeout_s: float = 5.0
@@ -113,6 +129,89 @@ class MainConfig:
     battery_stale_s: float = 5.0
     explore: ExploreConfig = field(default_factory=ExploreConfig)
     follow: FollowConfig = field(default_factory=FollowConfig)
+
+
+class SimilarityTransform2D:
+    """map -> local: local = scale * R(yaw) * map + (x, y).
+
+    yaw follows the heading difference and (x, y) the newest pair, both
+    low-pass filtered as RigidTransform2D does; scale is a least-squares fit
+    of the recent paired positions (see MainConfig.transform_fit_scale).
+    With fit_scale False it is exactly a RigidTransform2D."""
+
+    def __init__(self, smoothing: float, fit_scale: bool = True, window_s: float = 8.0,
+                 min_spread_m: float = 0.5, scale_bounds: Tuple[float, float] = (0.6, 1.6),
+                 scale_smoothing: float = 0.1) -> None:
+        self.smoothing = smoothing
+        self.fit_scale = fit_scale
+        self.window_s = window_s
+        self.min_spread_m = min_spread_m
+        self.scale_bounds = scale_bounds
+        self.scale_smoothing = scale_smoothing
+        self.yaw = 0.0
+        self.x = 0.0
+        self.y = 0.0
+        self.scale = 1.0
+        self.fits = 0  # scale fits so far (0 = scale not learnt yet)
+        self.initialized = False
+        self._pairs: deque = deque()  # (now, mx, my, lx, ly)
+
+    def reset(self) -> None:
+        """Forget the offset (keep the learnt scale): after a confirmed jump."""
+        self.initialized = False
+        self._pairs.clear()
+
+    def update(self, now: float, mx: float, my: float, myaw: float, lx: float, ly: float, lyaw: float) -> None:
+        dyaw = wrap(lyaw - myaw)
+        if not self.initialized:
+            self.yaw = dyaw
+        else:
+            self.yaw = wrap(self.yaw + self.smoothing * wrap(dyaw - self.yaw))
+        if self.fit_scale:
+            self._pairs.append((now, mx, my, lx, ly))
+            while self._pairs and self._pairs[0][0] < now - self.window_s:
+                self._pairs.popleft()
+            self._fit_scale()
+        c, s = math.cos(self.yaw), math.sin(self.yaw)
+        tx = lx - self.scale * (c * mx - s * my)
+        ty = ly - self.scale * (s * mx + c * my)
+        if not self.initialized:
+            self.x, self.y = tx, ty
+            self.initialized = True
+            return
+        self.x += self.smoothing * (tx - self.x)
+        self.y += self.smoothing * (ty - self.y)
+
+    def _fit_scale(self) -> None:
+        n = len(self._pairs)
+        if n < 5:
+            return
+        mxc = sum(p[1] for p in self._pairs) / n
+        myc = sum(p[2] for p in self._pairs) / n
+        lxc = sum(p[3] for p in self._pairs) / n
+        lyc = sum(p[4] for p in self._pairs) / n
+        c, s = math.cos(self.yaw), math.sin(self.yaw)
+        num = den = 0.0
+        for _, mx, my, lx, ly in self._pairs:
+            ax, ay = mx - mxc, my - myc
+            rx, ry = c * ax - s * ay, s * ax + c * ay  # R * (map - centroid)
+            num += rx * (lx - lxc) + ry * (ly - lyc)
+            den += ax * ax + ay * ay
+        if den / n < self.min_spread_m ** 2:
+            return  # not spread out enough to tell scale from noise
+        lo, hi = self.scale_bounds
+        fit = min(hi, max(lo, num / den))
+        self.scale += self.scale_smoothing * (fit - self.scale)
+        self.fits += 1
+
+    def apply(self, x: float, y: float, yaw: float) -> Tuple[float, float, float]:
+        c, s = math.cos(self.yaw), math.sin(self.yaw)
+        return (self.scale * (c * x - s * y) + self.x, self.scale * (s * x + c * y) + self.y, wrap(yaw + self.yaw))
+
+    def inverse(self, lx: float, ly: float, lyaw: float) -> Tuple[float, float, float]:
+        c, s = math.cos(self.yaw), math.sin(self.yaw)
+        dx, dy = (lx - self.x) / self.scale, (ly - self.y) / self.scale
+        return (c * dx + s * dy, -s * dx + c * dy, wrap(lyaw - self.yaw))
 
 
 @dataclass(frozen=True)
@@ -153,7 +252,12 @@ class MainMission:
         self._explore_started: Optional[float] = None
         self._return_started: Optional[float] = None
         self._entry: Optional[EntryPose] = None
-        self._transform = RigidTransform2D(smoothing=config.transform_smoothing)
+        self._speed_sent: Optional[float] = None
+        self._transform = SimilarityTransform2D(
+            smoothing=config.transform_smoothing, fit_scale=config.transform_fit_scale,
+            window_s=config.transform_window_s, min_spread_m=config.transform_min_spread_m,
+            scale_bounds=config.transform_scale_bounds, scale_smoothing=config.transform_scale_smoothing,
+        )
         self._last_local_yaw: Optional[Tuple[float, float]] = None  # (now, yaw)
         # FCU local poses (now, x, y, yaw), ~10 s: the SLAM pose is matched
         # with the FCU pose from the same moment (its age), not the newest.
@@ -357,7 +461,7 @@ class MainMission:
             self.state = EXPLORING
             self._explore_started = now
             self.detail = f"at {altitude:.2f} m -- entry recorded, exploring"
-            return [Action("set_speed", self.config.cruise_speed_mps)] + self._hold_here(snap)
+            return self._speed_actions() + self._hold_here(snap)
         if now > self._climb_deadline:
             return self._land(now, "target altitude not reached in time -- landing", FAILED)
         return []
@@ -447,7 +551,7 @@ class MainMission:
 
         if not self._follower.path:
             return self._hold_here(snap)
-        cmd = self._follower.step(now, (x, y), yaw, grid.wall_points_near((x, y), c.follow.repulsion_radius_m))
+        cmd = self._follower.step(now, (x, y), yaw, grid.wall_points_near((x, y), c.follow.repulsion_radius_m), grid.segment_clearance)
         if cmd.reached:
             if self.state == EXPLORING and self._explorer.goal is not None:
                 self._explorer.arrived(self._explorer.goal)
@@ -462,7 +566,19 @@ class MainMission:
             self.detail = "no progress -- trying another way"
             return self._hold_here(snap)
         self._hold = None
-        return [self._goto_map(cmd.target, cmd.yaw)]
+        return self._speed_actions() + [self._goto_map(cmd.target, cmd.yaw)]
+
+    def _speed_actions(self) -> List[Action]:
+        """Slow until the map->local scale is learnt, then cruise (sent only
+        when the wanted limit changes)."""
+        c = self.config
+        want = c.cruise_speed_mps
+        if c.transform_fit_scale and self._transform.fits < c.transform_calibrated_fits:
+            want = min(want, c.calibration_speed_mps)
+        if self._speed_sent is not None and abs(self._speed_sent - want) < 1e-6:
+            return []
+        self._speed_sent = want
+        return [Action("set_speed", want)]
 
     def _begin_return(self, now: float, reason: str) -> List[Action]:
         self.state = RETURNING
@@ -489,9 +605,7 @@ class MainMission:
         tr = self._transform
         if not tr.initialized or snap.position is None or snap.yaw is None:
             return seen.slam_pose
-        c, s = math.cos(tr.yaw), math.sin(tr.yaw)
-        dx, dy = snap.position[0] - tr.x, snap.position[1] - tr.y
-        return (c * dx + s * dy, -s * dx + c * dy, wrap(snap.yaw - tr.yaw))
+        return tr.inverse(snap.position[0], snap.position[1], snap.yaw)
 
     def _local_at(self, t: float) -> Optional[Tuple[float, float, float]]:
         """The FCU pose closest to time t (from the recent history)."""
@@ -519,24 +633,23 @@ class MainMission:
         tr = self._transform
         if tr.initialized and turning:
             return  # the lagging SLAM pose would skew it: keep the last estimate
-        raw = RigidTransform2D()
-        raw.update(mx, my, myaw, lx, ly, lyaw)  # this sample alone
-        if tr.initialized and (
-            math.hypot(raw.x - tr.x, raw.y - tr.y) > c.max_map_local_jump_m
-            or abs(wrap(raw.yaw - tr.yaw)) > math.radians(30)
-        ):
-            # Looks like one pose source jumped (e.g. a SLAM loop closure moved
-            # the map). Only believe it if it lasts; then restart from this
-            # sample instead of averaging the jump in slowly.
-            if self._jump_since is None:
-                self._jump_since = now
-            if now - self._jump_since >= c.transform_jump_confirm_s:
-                raw.smoothing = tr.smoothing
-                self._transform = raw
-                self._jump_since = None
-            return
+        if tr.initialized:
+            # Does this sample fit the current estimate? (A residual, not the
+            # translation term: with scale != 1 that grows with distance.)
+            px, py, pyaw = tr.apply(mx, my, myaw)
+            if math.hypot(px - lx, py - ly) > c.max_map_local_jump_m or abs(wrap(pyaw - lyaw)) > math.radians(30):
+                # Looks like one pose source jumped (e.g. a SLAM loop closure
+                # moved the map). Only believe it if it lasts; then restart
+                # from this sample instead of averaging the jump in slowly.
+                if self._jump_since is None:
+                    self._jump_since = now
+                if now - self._jump_since >= c.transform_jump_confirm_s:
+                    tr.reset()
+                    tr.update(now, mx, my, myaw, lx, ly, lyaw)
+                    self._jump_since = None
+                return
         self._jump_since = None
-        tr.update(mx, my, myaw, lx, ly, lyaw)
+        tr.update(now, mx, my, myaw, lx, ly, lyaw)
 
     def _goto_map(self, target, yaw: float) -> Action:
         lx, ly, lyaw = self._transform.apply(target[0], target[1], yaw)

@@ -429,9 +429,12 @@ fresh map and SLAM pose. **Not flown yet**: first run it props-off in
 Before it: set **`EK3_RNG_USE_HGT = 70`** on the Pixhawk (Mission Planner →
 Full Parameter List; not yet in `flight_params.py`) so the EKF takes its
 height from the MTF-01 rangefinder indoors, not the drifting baro — the sim
-already does (`sim/params/nidar_sitl.parm`). The planner's wall padding
-(`inflation_m` 0.38) is sized for the 450 mm frame with 9 in props and guards;
-change it with the props.
+already does (`sim/params/nidar_sitl.parm`). The planner's wall clearance is
+two numbers (`ExploreConfig`): **`hard_clearance_m` 0.36** (closer to a wall is
+blocked: the 450 mm frame with 9 in props and guards, radius ~0.34-0.36 m) and
+**`soft_clearance_m` 0.6** (closer costs extra, so paths keep to the middle of a
+corridor). Together they keep the rulebook's 1 m corridors open; change the hard
+value with the props.
 
 **Main Mission (Sim)** runs the same code against ArduCopter 4.6.3 SITL in
 Gazebo, in the test maze from `TeamArdra/gps_denied` (`sim/worlds/nidar_sim.sdf`,

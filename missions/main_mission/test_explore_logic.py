@@ -24,38 +24,38 @@ CORRIDOR = grid_from_rows(["#" * 30] + ["#" + "." * 28 + "#"] * 10 + ["#" * 30])
 
 class TestPlanningGrid:
     def test_inflation_keeps_the_middle_of_a_1m_corridor(self):
-        g = PlanningGrid(CORRIDOR, ExploreConfig(inflation_m=0.3))
+        g = PlanningGrid(CORRIDOR, ExploreConfig(hard_clearance_m=0.3))
         mid_row = 6  # y = 0.65 m, middle of the corridor
         assert g.free((15, mid_row))
         assert not g.free((15, 2))  # 0.2 m from the wall line: inside the inflation
         assert not g.free((15, 10))
 
-    def test_airmouse_inflation_still_fits_a_1m_corridor(self):
-        # 450 mm frame + 9 in props + guards: radius ~0.36 m, + 2 cm = the real CONFIG's 0.38
-        g = PlanningGrid(CORRIDOR, ExploreConfig(inflation_m=0.38))
+    def test_airmouse_clearance_still_fits_a_1m_corridor(self):
+        # 450 mm frame + 9 in props + guards: radius ~0.34-0.36 m = the real CONFIG's hard 0.36
+        g = PlanningGrid(CORRIDOR, ExploreConfig(hard_clearance_m=0.36))
         free_rows = [r for r in range(g.height) if g.free((15, r))]
-        assert free_rows, "0.38 m inflation closed a 1 m corridor"
+        assert free_rows, "0.36 m hard clearance closed a 1 m corridor"
         assert all(4 <= r <= 7 for r in free_rows)  # only the middle strip
 
-    def test_too_much_inflation_closes_the_corridor(self):
-        g = PlanningGrid(CORRIDOR, ExploreConfig(inflation_m=0.6))
+    def test_too_much_clearance_closes_the_corridor(self):
+        g = PlanningGrid(CORRIDOR, ExploreConfig(hard_clearance_m=0.6))
         assert not any(g.free((15, r)) for r in range(g.height))
 
     def test_unknown_is_blocked(self):
-        g = PlanningGrid(grid_from_rows(["....", "????", "...."]), ExploreConfig(inflation_m=0.0))
+        g = PlanningGrid(grid_from_rows(["....", "????", "...."]), ExploreConfig(hard_clearance_m=0.0))
         assert not g.free((1, 1))
         assert g.free((1, 0))
 
     def test_behind_the_start_line_is_blocked(self):
         open_ = grid_from_rows(["." * 40] * 40, origin=(-2.0, -2.0))
         entry = EntryPose(0.0, 0.0, math.pi / 2)  # facing +y: "behind" = y < 0
-        g = PlanningGrid(open_, ExploreConfig(inflation_m=0.0, behind_start_m=0.5), entry)
+        g = PlanningGrid(open_, ExploreConfig(hard_clearance_m=0.0, behind_start_m=0.5), entry)
         assert g.free(g.cell((0.0, -0.4)))
         assert not g.free(g.cell((0.0, -0.8)))
         assert g.free(g.cell((0.0, 1.5)))
 
     def test_plan_path_through_corridor(self):
-        g = PlanningGrid(CORRIDOR, ExploreConfig(inflation_m=0.3))
+        g = PlanningGrid(CORRIDOR, ExploreConfig(hard_clearance_m=0.3))
         path = plan_path(g, (0.5, 0.6), (2.5, 0.6), 1.0)
         assert path is not None
         assert path[0] == (0.5, 0.6)
@@ -66,14 +66,14 @@ class TestExplorer:
     def test_picks_a_frontier_and_blacklists_unreachable_ones(self):
         rows = ["#" * 30] + ["#" + "." * 18 + "?" * 10 + "#"] * 10 + ["#" * 30]
         grid = grid_from_rows(rows)
-        ex = Explorer(ExploreConfig(inflation_m=0.3, min_frontier_cells=3))
+        ex = Explorer(ExploreConfig(hard_clearance_m=0.3, min_frontier_cells=3))
         choice = ex.choose(grid, (0.5, 0.6), EntryPose(0.5, 0.6, 0.0))
         assert choice is not None
         assert choice.goal[0] > 1.5  # the unknown end of the corridor
         assert choice.path[-1][0] > 1.2
 
     def test_nothing_to_explore_in_a_closed_room(self):
-        ex = Explorer(ExploreConfig(inflation_m=0.3))
+        ex = Explorer(ExploreConfig(hard_clearance_m=0.3))
         assert ex.choose(CORRIDOR, (0.5, 0.6), EntryPose(0.5, 0.6, 0.0)) is None
 
 
@@ -85,17 +85,25 @@ class TestFollower:
         assert cmd.target == pytest.approx((1.6, 0.0))
         assert not cmd.reached
 
-    def test_carrot_turns_the_corner(self):
+    def test_carrot_waits_at_the_corner_then_turns(self):
         f = PathFollower(FollowConfig(lookahead_m=1.0, repulsion_radius_m=0.0))
         f.set_path([(0.0, 0.0), (1.0, 0.0), (1.0, 2.0)], 0.0)
         cmd = f.step(0.0, (0.5, 0.0), 0.0, [])
-        assert cmd.target == pytest.approx((1.0, 0.5))
-        assert cmd.yaw == pytest.approx(0.0)  # turns gradually, not in one jump
-        cmd = f.step(0.5, (0.5, 0.0), 0.0, [])  # 0.5 s at <= 30 deg/s
-        assert cmd.yaw == pytest.approx(math.radians(15))
-        for t in range(2, 10):
-            cmd = f.step(0.5 * t, (0.5, 0.0), 0.0, [])
-        assert cmd.yaw == pytest.approx(math.atan2(0.5, 0.5))  # then holds the travel direction
+        assert cmd.target == pytest.approx((1.0, 0.0))  # no cutting inside the 90 deg turn
+        cmd = f.step(0.5, (0.85, 0.0), 0.0, [])  # within corner_reach_m: go round it
+        assert cmd.target == pytest.approx((1.0, 0.85))
+        assert cmd.yaw == pytest.approx(math.radians(15))  # turns gradually (<= 30 deg/s)
+        for t in range(2, 12):
+            cmd = f.step(0.5 * t, (0.85, 0.0), 0.0, [])
+        assert cmd.yaw == pytest.approx(math.atan2(0.85, 0.15))  # then holds the travel direction
+
+    def test_stair_steps_are_not_corners(self):
+        """A* 45 deg jogs (0.1 m) are not sharp turns: the carrot runs on."""
+        f = PathFollower(FollowConfig(lookahead_m=0.6, repulsion_radius_m=0.0))
+        path = [(0.0, 0.0), (0.5, 0.0), (0.6, 0.1), (1.5, 0.1)]
+        f.set_path(path, 0.0)
+        cmd = f.step(0.0, (0.2, 0.0), 0.0, [])
+        assert cmd.target[0] > 0.7
 
     def test_reached_at_the_end(self):
         f = PathFollower(FollowConfig())
@@ -132,14 +140,138 @@ class TestCartographerValues:
         rows = ["#" * 30] + ["#" + "." * 18 + "?" * 10 + "#"] * 10 + ["#" * 30]
         grid = grid_from_rows(rows)
         grid["data"] = [12 if v == 0 else (70 if v == 100 else v) for v in grid["data"]]
-        ex = Explorer(ExploreConfig(inflation_m=0.3, min_frontier_cells=3))
+        ex = Explorer(ExploreConfig(hard_clearance_m=0.3, min_frontier_cells=3))
         choice = ex.choose(grid, (0.5, 0.6), EntryPose(0.5, 0.6, 0.0))
         assert choice is not None and choice.goal[0] > 1.5
 
     def test_reached_frontier_is_not_chosen_again(self):
         rows = ["#" * 30] + ["#" + "." * 18 + "?" * 10 + "#"] * 10 + ["#" * 30]
         grid = grid_from_rows(rows)
-        ex = Explorer(ExploreConfig(inflation_m=0.3, min_frontier_cells=3))
+        ex = Explorer(ExploreConfig(hard_clearance_m=0.3, min_frontier_cells=3))
         first = ex.choose(grid, (0.5, 0.6), EntryPose(0.5, 0.6, 0.0))
         ex.arrived((first.goal[0] + 0.2, first.goal[1] - 0.1))  # jittered: still the same spot
         assert ex.choose(grid, (0.5, 0.6), EntryPose(0.5, 0.6, 0.0)) is None
+
+
+# --------------------------------------------------------------------------- 1 m corridors
+# Rulebook Annexure 5: 1 m corridors and a 1 m entry gap. A wall drawn in the
+# map is one 0.1 m cell; "1 m wide" = 10 free cells between the wall cells.
+
+AIRMOUSE = ExploreConfig(hard_clearance_m=0.36, soft_clearance_m=0.60)
+LONG_CORRIDOR = grid_from_rows(["#" * 60] + ["#" + "." * 58 + "#"] * 10 + ["#" * 60])  # 1 m x 5.8 m
+CENTRE_Y = 0.6  # wall cell centres at y = 0.05 and 1.15
+
+
+def _samples(path, step=0.05):
+    """Points every `step` m along the path."""
+    pts = []
+    for (ax, ay), (bx, by) in zip(path, path[1:]):
+        n = max(1, int(math.hypot(bx - ax, by - ay) / step))
+        pts += [(ax + (bx - ax) * k / n, ay + (by - ay) * k / n) for k in range(n)]
+    return pts + [path[-1]]
+
+
+def _with_doorway(gap_cells):
+    """2 m room above a 1 m corridor; the wall between has a gap of
+    `gap_cells` free cells (0.1 m each), centred at x = 2.0 m."""
+    w = 40
+    rows = ["#" * w] + ["#" + "." * (w - 2) + "#"] * 20  # room: 2 m tall
+    left = (w - gap_cells) // 2
+    rows += ["#" * left + "." * gap_cells + "#" * (w - left - gap_cells)]  # the dividing wall
+    rows += ["#" + "." * (w - 2) + "#"] * 10 + ["#" * w]  # corridor: 1 m tall
+    return grid_from_rows(rows)
+
+
+class TestCorridors:
+    def test_clean_1m_corridor_is_flown_down_the_middle(self):
+        g = PlanningGrid(LONG_CORRIDOR, AIRMOUSE)
+        path = plan_path(g, (0.5, 0.45), (5.5, 0.75), 1.0)  # start/goal off-centre on purpose
+        assert path is not None, "hard clearance closed a clean 1 m corridor"
+        straight = [p for p in _samples(path) if 1.2 <= p[0] <= 4.8]
+        assert straight
+        assert max(abs(y - CENTRE_Y) for _, y in straight) <= 0.1
+
+    def test_1m_corridor_with_noisy_walls_is_still_open(self):
+        import random
+        rng = random.Random(7)
+        rows = [list(r) for r in ["#" * 60] + ["#" + "." * 58 + "#"] * 10 + ["#" * 60]]
+        for col in range(1, 59):  # Cartographer thickens a wall by a cell here and there
+            if rng.random() < 0.5:
+                rows[1][col] = "#"  # top wall one cell into the corridor
+            if rng.random() < 0.5:
+                rows[10][col] = "#"  # bottom wall one cell into the corridor
+        g = PlanningGrid(grid_from_rows(["".join(r) for r in rows]), AIRMOUSE)
+        path = plan_path(g, (0.5, 0.6), (5.5, 0.6), 1.0)
+        assert path is not None, "a one-cell-thicker wall closed the 1 m corridor"
+        assert path[-1][0] > 5.2
+
+    def test_0_6m_gap_is_not_flyable(self):
+        g = PlanningGrid(_with_doorway(6), AIRMOUSE)  # 0.6 m between the wall cells
+        assert plan_path(g, (2.0, 0.6), (2.0, 2.2), 0.3) is None
+
+    def test_1m_doorway_into_a_2x2_room_is_reachable(self):
+        g = PlanningGrid(_with_doorway(10), AIRMOUSE)
+        path = plan_path(g, (0.6, 0.6), (2.0, 2.2), 0.3)
+        assert path is not None, "a 1 m doorway into the room was blocked"
+        assert math.hypot(path[-1][0] - 2.0, path[-1][1] - 2.2) < 0.3
+        # through the doorway, near its middle (x = 2.0 m)
+        door = [p for p in _samples(path) if 1.05 <= p[1] <= 1.25]
+        assert door and all(abs(x - 2.0) <= 0.15 for x, _ in door)
+
+    def test_entry_gap_snaps_from_outside(self):
+        """The drone starts 0.5 m outside the 1 m entry gap (Annexure 5):
+        its start snaps onto the open cells and a path goes in."""
+        g = PlanningGrid(_with_doorway(10), AIRMOUSE)
+        path = plan_path(g, (2.0, 0.85), (2.0, 2.2), 1.0)  # 0.35 m short of the gap, in the 'no fly' band
+        assert path is not None
+
+
+# --------------------------------------------------------------------------- 2026-11-25 overnight fixes
+
+class TestEntryFunnel:
+    def test_hall_beside_the_entry_is_out_of_bounds(self):
+        # The drone starts in the launch box just OUTSIDE the entry gap: the
+        # strip beside it along the arena's outer wall is the hall, not the
+        # arena (2D sim: it explored that first, 2 % coverage).
+        open_ = grid_from_rows(["." * 60] * 40, origin=(-3.0, -1.0))
+        entry = EntryPose(0.0, 0.0, math.pi / 2)  # facing +y
+        cfg = ExploreConfig(hard_clearance_m=0.0, entry_funnel_depth_m=0.7, entry_funnel_halfwidth_m=0.8)
+        g = PlanningGrid(open_, cfg, entry)
+        assert g.free(g.cell((0.3, 0.3)))  # in the funnel, through the gap
+        assert not g.free(g.cell((2.0, 0.3)))  # beside the entry: hall
+        assert not g.free(g.cell((-2.0, 0.0)))
+        assert g.free(g.cell((2.0, 1.5)))  # past the entry wall: arena
+
+
+class TestApproachGoal:
+    def test_frontier_behind_a_not_sure_strip_is_approached(self):
+        # free | unknown strip | free pocket | unknown: the frontier's nearest
+        # free cell is the disconnected pocket. The explorer must fly to the
+        # reachable side of the strip, not blacklist the frontier.
+        row = "#" + "." * 14 + "?" * 4 + "." * 6 + "?" * 14 + "#"
+        rows = ["#" * len(row)] + [row] * 10 + ["#" * len(row)]
+        ex = Explorer(ExploreConfig(hard_clearance_m=0.3, min_frontier_cells=3, approach_radius_m=2.5))
+        choice = ex.choose(grid_from_rows(rows), (0.5, 0.6), EntryPose(0.5, 0.6, 0.0))
+        assert choice is not None
+        assert choice.path[-1][0] < 1.6  # stops on the reachable side of the strip
+        assert not ex.blacklist
+
+
+class TestLineOfSight:
+    def test_carrot_behind_a_wall_end_is_pulled_back(self):
+        # U-turn round the end of a wall: 1 m corridors either side of a wall
+        # that stops 1 m short of the far wall. A 0.6 m carrot past the turn
+        # would sit behind the wall end; the straight line to it must not be used.
+        rows = (["#" * 32]
+                + ["#" + "." * 30 + "#"] * 10
+                + ["#" + "." * 20 + "#" * 11] * 1
+                + ["#" + "." * 30 + "#"] * 10
+                + ["#" * 32])
+        g = PlanningGrid(grid_from_rows(rows), ExploreConfig(hard_clearance_m=0.36, soft_clearance_m=0.6))
+        path = plan_path(g, (2.6, 0.6), (2.6, 1.7), 1.0)  # lower corridor -> round the wall end -> upper
+        assert path is not None
+        f = PathFollower(FollowConfig(lookahead_m=1.2, corner_turn_deg=170.0))  # corners off: LOS alone
+        f.set_path(path, 0.0)
+        pose = (1.9, 0.6)  # just before the wall end, lower corridor
+        cmd = f.step(0.0, pose, 0.0, [], g.segment_clearance)
+        assert g.segment_clearance(pose, cmd.target) >= 0.36
