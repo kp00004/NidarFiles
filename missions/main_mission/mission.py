@@ -78,7 +78,7 @@ CONFIG = MainConfig(
     # a 0.6 m gap does not. Soft band to 0.6 m: paths keep to the middle
     # (test_explore_logic.py: TestCorridors).
     explore=ExploreConfig(hard_clearance_m=0.30, soft_clearance_m=0.60),  # 0.30 to wall-CELL centres ~ 0.35 to the wall face; real Cartographer maps (0.9 m free corridors, thick walls) need it (2026-11-25 replay)
-    follow=FollowConfig(lookahead_m=0.5),
+    follow=FollowConfig(lookahead_m=0.5, yaw_mode="hold"),
 )
 
 # ArduPilot SITL in the Gazebo maze (2 m corridors). The sim drone is the iris
@@ -94,7 +94,7 @@ CONFIG_SIM = MainConfig(
     low_battery_v=14.5,
     critical_battery_v=14.0,
     explore=ExploreConfig(hard_clearance_m=0.30, soft_clearance_m=0.60),  # 0.30 to wall-CELL centres ~ 0.35 to the wall face; real Cartographer maps (0.9 m free corridors, thick walls) need it (2026-11-25 replay)
-    follow=FollowConfig(lookahead_m=0.6),
+    follow=FollowConfig(lookahead_m=0.6, yaw_mode="hold"),
     # Gazebo in WSL can run well below real time (software rendering of the
     # LiDAR): the mission clock is sim time (_mission_now below), but message ages
     # are measured in wall time, so messages arrive "late" -- looser limits.
