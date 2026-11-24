@@ -83,7 +83,7 @@ class Sim2D:
 
     def __init__(self, walls: List[Rect], start=(0.0, 0.0), start_yaw=math.pi / 2,
                  drift_mps=(0.004, -0.003), speed_mps=0.5, lidar_range_m=6.0,
-                 body_radius_m=0.2, slam_lag_s=0.6, flow_scale=1.25,
+                 body_radius_m=0.2, slam_lag_s=0.6, flow_scale=1.25, wall_grow_p=0.0,
                  bounds: Optional[Tuple[float, float, float, float]] = None,
                  arena: Optional[Tuple[float, float, float, float]] = None) -> None:
         if bounds is not None:
@@ -103,6 +103,13 @@ class Sim2D:
         # Optical flow overestimates distance (SITL in Gazebo: ~25 %, 2026-10-21):
         # the FCU's local position = start + scale * (true - start) + drift.
         self.flow_scale = flow_scale
+        # Cartographer draws walls thicker and more ragged than they are (the
+        # real Gazebo /map of the Annexure 5 arena: wall/free cell ratio 0.25
+        # vs 0.12 here, 1 m corridors only ~9 free cells, 2026-11-25). Each
+        # free map cell next to a wall becomes wall with this probability
+        # (fixed per cell, so the map doesn't flicker). Collisions still use
+        # the true walls.
+        self.wall_grow_p = wall_grow_p
         self._history: List[Tuple[float, float, float, float]] = []
         x0, y0, x1, y1 = self.BOUNDS
         self.w = round((x1 - x0) / self.RES)
@@ -204,6 +211,21 @@ class Sim2D:
                             data[r * mw + c] = 10 + h if self.free_hits[wr * self.w + wc] >= 2 else 48 + h % 2
                         else:
                             data[r * mw + c] = 55 + 2 * h
+        if self.wall_grow_p > 0:
+            grown = list(data)
+            for r in range(mh):
+                for c in range(mw):
+                    i = r * mw + c
+                    if not (0 <= data[i] < 50):
+                        continue
+                    near = any(0 <= c + dc < mw and 0 <= r + dr < mh and data[(r + dr) * mw + c + dc] >= 55
+                               for dc, dr in ((1, 0), (-1, 0), (0, 1), (0, -1)))
+                    if near:
+                        wx, wy = self.map_to_world(mx0 + (c + 0.5) * self.RES, my0 + (r + 0.5) * self.RES)
+                        u = ((self._col(wx) * 73856093) ^ (self._row(wy) * 19349663)) % 1000 / 1000.0
+                        if u < self.wall_grow_p:
+                            grown[i] = 60
+            data = grown
         return {"info": {"resolution": self.RES, "width": mw, "height": mh,
                          "origin": {"position": {"x": mx0, "y": my0}}}, "data": data}
 
