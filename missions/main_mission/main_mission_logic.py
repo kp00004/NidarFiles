@@ -533,7 +533,7 @@ class MainMission:
                     self._follower.clear()
                 else:
                     self._empty_cycles = 0
-                    self._follower.set_path(choice.path, now)
+                    self._follower.set_path(choice.path, now, choice.dwell_at)
                     shown = self._shown_goal
                     if shown is None or math.hypot(choice.goal[0] - shown[0], choice.goal[1] - shown[1]) > 0.5:
                         # the detail line goes out over the radio: only on a new goal

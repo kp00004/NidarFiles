@@ -158,6 +158,12 @@ class FollowConfig:
     yaw_mode: str = "travel"
     stuck_window_s: float = 12.0
     stuck_min_move_m: float = 0.4
+    # Brief pauses for a clean LiDAR scan (kp, 2026-11-25: 'fly through the
+    # square centres, pause briefly at turns/junctions and at the frontier
+    # square, flow on straight runs'). 0 = no pause (frontier mode's default).
+    corner_dwell_s: float = 0.0  # at each sharp turn, once the drone is at the corner
+    goal_dwell_s: float = 0.0  # at the end of the path before reporting 'reached'
+    dwell_reach_m: float = 0.2  # how close to a dwell point counts as 'at' it
 
 
 @dataclass(frozen=True)
@@ -476,6 +482,7 @@ class Choice:
     goal: Point
     path: List[Point]
     frontier_count: int
+    dwell_at: List[Point] = field(default_factory=list)  # extra pause points (grid mode: junctions)
 
 
 @dataclass
@@ -595,19 +602,50 @@ class PathFollower:
         self._yaw: Optional[float] = None
         self._yaw_at: Optional[float] = None
         self._progress: deque = deque()
+        self._dwell_at: List[Point] = []
+        self._dwelt: set = set()  # rounded points already paused at (kept across replans)
+        self._dwell_until: Optional[float] = None
+        self._dwell_point: Optional[Point] = None
 
-    def set_path(self, path: Sequence[Point], now: float) -> None:
+    def set_path(self, path: Sequence[Point], now: float, dwell_at: Optional[Sequence[Point]] = None) -> None:
         """New or replanned path. The stuck window is NOT reset here: a
         replan every few seconds must not hide that the drone isn't moving
-        (only clear() resets it)."""
+        (only clear() resets it). `dwell_at`: extra points to pause at."""
         self.path = list(path)
         self._index = 0
+        self._dwell_at = list(dwell_at or [])
         if not self._progress:
             self._progress.append((now, self.path[0]))
 
     def clear(self) -> None:
         self.path = []
         self._progress.clear()
+        self._dwelt.clear()
+        self._dwell_at = []
+        self._dwell_until = None
+        self._dwell_point = None
+
+    def _dwell(self, now: float, point: Point, seconds: float) -> bool:
+        """Start (or continue) a pause at `point`; True while paused."""
+        key = (round(point[0], 1), round(point[1], 1))
+        if self._dwell_until is not None:
+            if now < self._dwell_until:
+                return True
+            self._dwell_until = None
+            self._dwell_point = None
+            return False
+        if seconds <= 0 or key in self._dwelt:
+            return False
+        self._dwelt.add(key)
+        self._dwell_until = now + seconds
+        self._dwell_point = point
+        return True
+
+    def _hold(self, now: float, pose: Point) -> FollowCommand:
+        # a pause is progress: keep the stuck window from counting it
+        self._progress.clear()
+        self._progress.append((now, pose))
+        return FollowCommand(self._dwell_point, self._yaw, False, False, 0.0)
 
     def step(self, now: float, pose: Point, yaw: float, walls: Sequence[Point],
              clear: Optional[Callable[[Point, Point], float]] = None) -> FollowCommand:
@@ -618,6 +656,11 @@ class PathFollower:
             self._yaw = yaw
         if not self.path:
             return FollowCommand(pose, self._yaw, True, False, 0.0)
+        if self._dwell_until is not None and now < self._dwell_until:
+            return self._hold(now, pose)
+        if self._dwell_until is not None:  # pause over
+            self._dwell_until = None
+            self._dwell_point = None
         # progress along the path: closest segment at or after the current one
         best_i, best_d = self._index, float("inf")
         for i in range(self._index, len(self.path) - 1):
@@ -634,7 +677,14 @@ class PathFollower:
             + path_length(self.path[self._index + 1:])
         )
         if to_end <= c.goal_tolerance_m:
+            if self._dwell(now, end, c.goal_dwell_s):
+                return self._hold(now, pose)
             return FollowCommand(end, self._yaw, True, False, 0.0)
+        # pauses at sharp corners / given points the drone has just reached
+        if c.corner_dwell_s > 0:
+            for v in self._dwell_at + _sharp_corners(self.path, c):
+                if math.hypot(v[0] - pose[0], v[1] - pose[1]) <= c.dwell_reach_m and self._dwell(now, v, c.corner_dwell_s):
+                    return self._hold(now, pose)
         carrot = _point_along(self.path, self._index, pose, c.lookahead_m)
         corner = _next_corner(self.path, self._index, pose, c)
         if corner is not None:
@@ -706,6 +756,20 @@ def _offset_along(path: Sequence[Point], i: int, distance: float) -> Point:
         cur = nxt
         j += step
     return cur
+
+
+def _sharp_corners(path: Sequence[Point], c: FollowConfig) -> List[Point]:
+    """Interior path vertices where the path turns by more than corner_turn_deg."""
+    out = []
+    for i in range(1, len(path) - 1):
+        v = path[i]
+        back = _offset_along(path, i, -c.corner_window_m)
+        ahead = _offset_along(path, i, c.corner_window_m)
+        a_in = math.atan2(v[1] - back[1], v[0] - back[0])
+        a_out = math.atan2(ahead[1] - v[1], ahead[0] - v[0])
+        if abs(wrap(a_out - a_in)) > math.radians(c.corner_turn_deg):
+            out.append(v)
+    return out
 
 
 def _next_corner(path: Sequence[Point], index: int, pose: Point, c: FollowConfig) -> Optional[Point]:
@@ -1007,6 +1071,12 @@ class GridExplorer:
             chain.append(prev[chain[-1]])
         chain.reverse()
         path = [pose] + [self.lattice.centre(k) for k in chain[1:]]
+        # junctions on the way (3+ open edges): brief scan pause there
+        junctions = []
+        for k in chain[1:-1]:
+            n_open = sum(1 for d in _EDGE_DIRS if self._in_arena(entry, (k[0] + d[0], k[1] + d[1])) and self._edge(grid, k, d) == OPEN)
+            if n_open >= 3:
+                junctions.append(self.lattice.centre(k))
         # drop collinear centres so the follower sees straight runs as one leg
         merged = [path[0]]
         for k in range(1, len(path) - 1):
@@ -1017,4 +1087,4 @@ class GridExplorer:
         merged.append(path[-1])
         goal = self.lattice.centre(target)
         self.goal = goal
-        return Choice(goal=goal, path=merged, frontier_count=len(cands))
+        return Choice(goal=goal, path=merged, frontier_count=len(cands), dwell_at=junctions)

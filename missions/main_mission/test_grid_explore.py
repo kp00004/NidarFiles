@@ -140,3 +140,51 @@ def test_lattice_without_walls_defaults_to_the_entry_pose():
     m = make_map(-1.0, -1.0, 1.0, 1.0, [(-1.0, -1.0, 1.0, 1.0)], [])
     lat = infer_lattice(grid_of(m), EntryPose(0.2, 0.1, 0.5), CFG)
     assert lat == Lattice(0.2, 0.1, 0.5, 1.0)
+
+
+def _fly(follower, path, dwell_at=None, dt=0.1, speed=0.5, t_max=30.0):
+    """Move a point drone toward each command target at `speed`; return the
+    times at which it was held (target == its own position) and the time it
+    reported reached."""
+    from explore_logic import PathFollower  # noqa: F401
+    pos = list(path[0])
+    follower.set_path(path, 0.0, dwell_at)
+    t = 0.0
+    held, reached_at = [], None
+    while t < t_max:
+        cmd = follower.step(t, tuple(pos), 0.0, [])
+        if cmd.reached:
+            reached_at = t
+            break
+        dx, dy = cmd.target[0] - pos[0], cmd.target[1] - pos[1]
+        d = math.hypot(dx, dy)
+        if follower._dwell_until is not None:
+            held.append(round(t, 1))
+        if d > 1e-6:
+            step = min(d, speed * dt)
+            pos[0] += dx / d * step
+            pos[1] += dy / d * step
+        t += dt
+    return held, reached_at
+
+
+def test_follower_pauses_at_turns_and_goal_only_when_configured():
+    from explore_logic import FollowConfig, PathFollower
+    path = [(0.0, 0.0), (2.0, 0.0), (2.0, 2.0)]
+    base = PathFollower(FollowConfig(lookahead_m=0.6, yaw_mode="hold"))
+    held0, t0 = _fly(base, path)
+    paused = PathFollower(FollowConfig(lookahead_m=0.6, yaw_mode="hold", corner_dwell_s=1.0, goal_dwell_s=1.0))
+    held1, t1 = _fly(paused, path)
+    assert t0 is not None and t1 is not None
+    # one ~1 s pause at the corner + ~1 s at the goal
+    assert 1.6 <= t1 - t0 <= 2.6
+    assert len(held1) >= 15 and not held0
+
+
+def test_follower_pauses_at_a_junction_point_on_a_straight_run():
+    from explore_logic import FollowConfig, PathFollower
+    path = [(0.0, 0.0), (4.0, 0.0)]
+    f = PathFollower(FollowConfig(lookahead_m=0.6, yaw_mode="hold", corner_dwell_s=0.8))
+    _, t_plain = _fly(PathFollower(FollowConfig(lookahead_m=0.6, yaw_mode="hold", corner_dwell_s=0.8)), path)
+    _, t_junc = _fly(f, path, dwell_at=[(2.0, 0.0)])
+    assert 0.35 <= t_junc - t_plain <= 1.3  # part of the pause is spent closing the last 0.2 m onto the point
