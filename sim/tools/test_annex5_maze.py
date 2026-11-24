@@ -72,4 +72,7 @@ def test_generated_sdf_is_current_and_15m():
     assert abs((max(ys) - min(ys)) - (15 + m.WALL_THICKNESS)) < 1e-6
     # the drone spawns at the origin, outside the arena, in front of the gap
     assert min(ys) > 0 and abs(min(xs) + 0.5 + m.WALL_THICKNESS / 2) < 1e-6
-    assert len([mm for mm in world.findall("model") if mm.get("name", "").startswith("survivor_")]) == 6
+    # default world: no survivor models (they were solid obstacles the drone hit)
+    assert len([mm for mm in world.findall("model") if mm.get("name", "").startswith("survivor_")]) == 0
+    with_s = ET.fromstring(m.build_sdf(m.load(), survivors=True)).find("world")
+    assert len([mm for mm in with_s.findall("model") if mm.get("name", "").startswith("survivor_")]) == 6
