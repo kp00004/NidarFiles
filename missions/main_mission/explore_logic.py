@@ -64,7 +64,7 @@ class ExploreConfig:
     # centre (a wall cell = where the wall surface is). 1 m corridor: its
     # centre is ~0.5 m from both walls, ~0.4 m if Cartographer thickens a wall
     # by a cell -- both clear 0.36; a 0.6 m gap (0.3 m) does not.
-    hard_clearance_m: float = 0.36  # drone radius incl. guards (~0.34) + 2 cm: closer = blocked
+    hard_clearance_m: float = 0.30  # to wall-CELL centres (~0.35 to the wall face): drone radius incl. guards ~0.34; closer = blocked
     soft_clearance_m: float = 0.60  # closer than this costs extra: paths keep to the middle
     soft_weight: float = 4.0  # step cost x (1 + weight) right at hard_clearance_m
     # Cartographer's /map: every cell starts at 50 (unknown odds); a few
