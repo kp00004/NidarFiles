@@ -37,13 +37,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import rclpy  # noqa: E402
 from nav_msgs.msg import OccupancyGrid  # noqa: E402
+from sensor_msgs.msg import LaserScan  # noqa: E402
 from rclpy.node import Node  # noqa: E402
-from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy  # noqa: E402
+from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data  # noqa: E402
 from rclpy.time import Time  # noqa: E402
 from std_msgs.msg import String  # noqa: E402
 from tf2_ros import Buffer, TransformException, TransformListener  # noqa: E402
 
-from explore_logic import ExploreConfig, FollowConfig  # noqa: E402
+from explore_logic import ExploreConfig, FollowConfig, scan_sector_points  # noqa: E402
 from main_mission_logic import MainConfig, MainMission, Perception  # noqa: E402
 from nidar_autonomy.ardupilot_vehicle import ArduCopterVehicle  # noqa: E402
 from nidar_autonomy.flight_command import FlightCommandClient  # noqa: E402
@@ -107,6 +108,7 @@ CONFIG_SIM = MainConfig(
 # Same EKF origin as the hover mission (no GPS indoors).
 EKF_ORIGIN = (12.9165, 79.1325, 216.0)
 BODY_FRAME = os.environ.get("NIDAR_BODY_FRAME", "laser")
+SCAN_TOPIC = os.environ.get("NIDAR_SCAN_TOPIC", "/scan")  # the RPLIDAR / Gazebo LiDAR (frame = BODY_FRAME)
 MAP_FRAME = "map"
 
 _CONFLICTING_NODES = ("mission_state_node",)
@@ -147,6 +149,7 @@ class MainMissionNode(Node):
         self._streams_requested = False
         self._last_logged = (self._mission.state, self._mission.detail)
         self._map = None  # (dict, monotonic receive time)
+        self._scan = None  # (closest return per sector in the LiDAR frame, monotonic receive time)
 
         self._tf_buffer = Buffer()
         self._tf_listener = TransformListener(self._tf_buffer, self)
@@ -157,6 +160,7 @@ class MainMissionNode(Node):
             depth=1,
         )
         self.create_subscription(OccupancyGrid, MAP_TOPIC, self._guarded("map", self._on_map), map_qos)
+        self.create_subscription(LaserScan, SCAN_TOPIC, self._guarded("scan", self._on_scan), qos_profile_sensor_data)
         self.create_subscription(String, MISSION_SELECT_TOPIC, self._guarded("selection", self._on_select), 10)
         self.create_subscription(String, VALIDATED_COMMAND_TOPIC, self._guarded("command", self._on_command), 10)
         status_topic = MAIN_MISSION_SIM_STATUS_TOPIC if sim else MAIN_MISSION_STATUS_TOPIC
@@ -174,6 +178,12 @@ class MainMissionNode(Node):
 
     def _on_map(self, msg: OccupancyGrid) -> None:
         self._map = (occupancy_grid_msg_to_dict(msg), time.monotonic())
+
+    def _on_scan(self, msg: LaserScan) -> None:
+        f = self._config.follow
+        pts = scan_sector_points(msg.ranges, msg.angle_min, msg.angle_increment,
+                                 max(f.scan_min_range_m, msg.range_min), msg.range_max, f.scan_sector_deg)
+        self._scan = (tuple(pts), time.monotonic())
 
     def _mission_now(self) -> float:
         """The mission's `now`: wall (monotonic) on the drone; sim seconds in
@@ -195,7 +205,8 @@ class MainMissionNode(Node):
             pose = (t.x, t.y, yaw_from_quaternion(q.x, q.y, q.z, q.w))
             stamp = Time.from_msg(tf.header.stamp)
             age = max(0.0, (self.get_clock().now() - stamp).nanoseconds / 1e9)
-        return Perception(grid, map_age, pose, age)
+        scan, scan_age = (None, None) if self._scan is None else (self._scan[0], time.monotonic() - self._scan[1])
+        return Perception(grid, map_age, pose, age, scan, scan_age)
 
     def _on_select(self, msg: String) -> None:
         try:

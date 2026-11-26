@@ -146,6 +146,18 @@ class FollowConfig:
     repulsion_radius_m: float = 0.6  # walls closer than this push the setpoint away
     repulsion_gain: float = 0.5
     repulsion_max_m: float = 0.25
+    # Push away from the LIVE LiDAR scan instead of the mapped walls when a
+    # fresh scan is there: the scan is relative to the drone, so SLAM drift
+    # (0.2-0.3 m in Gazebo annex5 grid run 140048, 2026-11-26: props touched
+    # a corridor wall at 416 s while the map said it was centred) can't move
+    # it. One point per scan_sector_deg sector (the closest), so the push
+    # sums about as many points as the map's 0.1 m wall cells. Returns
+    # closer than scan_min_range_m are ignored (the drone's own frame/guards:
+    # CHECK on the real drone what the RPLIDAR sees of the prop guards).
+    scan_repulsion: bool = True
+    scan_min_range_m: float = 0.2
+    scan_sector_deg: float = 5.0
+    scan_max_age_s: float = 0.5
     # Line of sight: the drone flies STRAIGHT at its setpoint, so the setpoint
     # must be reachable in a straight line that keeps this clearance (wall-cell
     # centre distance, like ExploreConfig.hard_clearance_m). Otherwise the
@@ -791,6 +803,22 @@ class PathFollower:
         return FollowCommand(target, self._yaw, False, stuck, remaining)
 
 
+def scan_sector_points(ranges: Sequence[float], angle_min: float, angle_increment: float,
+                       min_range: float, max_range: float, sector_deg: float) -> List[Point]:
+    """LaserScan -> the closest valid return per sector, as (x, y) in the
+    LiDAR frame."""
+    best: Dict[int, Tuple[float, float]] = {}
+    width = math.radians(sector_deg)
+    for k, r in enumerate(ranges):
+        if not (min_range <= r <= max_range) or math.isnan(r) or math.isinf(r):
+            continue
+        a = angle_min + k * angle_increment
+        s = int(math.floor(wrap(a) / width))
+        if s not in best or r < best[s][0]:
+            best[s] = (r, a)
+    return [(r * math.cos(a), r * math.sin(a)) for r, a in best.values()]
+
+
 def _dist_to_segment(p: Point, a: Point, b: Point) -> float:
     ax, ay = a
     bx, by = b
@@ -879,7 +907,7 @@ def _point_along(path: Sequence[Point], index: int, pose: Point, distance: float
 
 __all__ = [
     "Choice", "EntryPose", "ExploreConfig", "Explorer", "FollowCommand", "FollowConfig",
-    "PathFollower", "PlanningGrid", "WallMemory", "normalize_grid", "path_length", "plan_path", "wrap",
+    "PathFollower", "PlanningGrid", "WallMemory", "scan_sector_points", "normalize_grid", "path_length", "plan_path", "wrap",
 ]
 
 

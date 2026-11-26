@@ -232,6 +232,10 @@ class Perception:
     map_age_s: Optional[float] = None
     slam_pose: Optional[Tuple[float, float, float]] = None
     slam_age_s: Optional[float] = None
+    # live LiDAR: closest return per sector (scan_sector_points), (x, y) in
+    # the LiDAR frame, and its age; None = no scan
+    scan_points: Optional[Tuple[Tuple[float, float], ...]] = None
+    scan_age_s: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -560,7 +564,7 @@ class MainMission:
 
         if not self._follower.path:
             return self._hold_here(snap)
-        cmd = self._follower.step(now, (x, y), yaw, grid.wall_points_near((x, y), c.follow.repulsion_radius_m), grid.segment_clearance)
+        cmd = self._follower.step(now, (x, y), yaw, self._near_walls(seen, x, y, yaw, grid), grid.segment_clearance)
         if cmd.reached:
             if self.state == EXPLORING and self._explorer.goal is not None:
                 self._explorer.arrived(self._explorer.goal)
@@ -576,6 +580,19 @@ class MainMission:
             return self._hold_here(snap)
         self._hold = None
         return self._speed_actions() + [self._goto_map(cmd.target, cmd.yaw)]
+
+    def _near_walls(self, seen: Perception, x: float, y: float, yaw: float, grid: PlanningGrid) -> List[Tuple[float, float]]:
+        """Obstacle points (map frame) for the follower's wall push: the live
+        scan placed around the drone's pose when fresh (immune to SLAM drift),
+        else the mapped walls. `yaw` = the map-frame heading of the LiDAR."""
+        f = self.config.follow
+        if (f.scan_repulsion and seen.scan_points is not None and seen.scan_age_s is not None
+                and seen.scan_age_s <= f.scan_max_age_s):
+            cy, sy = math.cos(yaw), math.sin(yaw)
+            r = f.repulsion_radius_m
+            return [(x + px * cy - py * sy, y + px * sy + py * cy)
+                    for px, py in seen.scan_points if px * px + py * py < r * r]
+        return grid.wall_points_near((x, y), f.repulsion_radius_m)
 
     def _speed_actions(self) -> List[Action]:
         """Slow until the map->local scale is learnt, then cruise (sent only

@@ -327,3 +327,18 @@ class TestSimilarityTransform:
         tr = SimilarityTransform2D(smoothing=0.3, min_spread_m=0.5)
         self._feed(tr, 1.25, 0.0, (0.0, 0.0), [(0.01 * (k % 3), 0.0) for k in range(30)])
         assert tr.scale == 1.0  # a few cm of jitter says nothing about scale
+
+
+def test_near_walls_prefers_a_fresh_scan():
+    from main_mission_logic import MainConfig, MainMission, Perception
+    from explore_logic import PlanningGrid, ExploreConfig
+    m = MainMission(MainConfig())
+    open_ = {"info": {"resolution": 0.1, "width": 40, "height": 40,
+                      "origin": {"position": {"x": -2.0, "y": -2.0}}}, "data": [0] * 1600}
+    grid = PlanningGrid(open_, ExploreConfig())
+    seen = Perception(scan_points=((0.0, 0.4), (3.0, 0.0)), scan_age_s=0.1)
+    # drone at (1, 1) facing +y: the LiDAR's +y (left) is the map's -x
+    pts = m._near_walls(seen, 1.0, 1.0, math.pi / 2, grid)
+    assert len(pts) == 1 and abs(pts[0][0] - 0.6) < 1e-9 and abs(pts[0][1] - 1.0) < 1e-9
+    stale = Perception(scan_points=((0.0, 0.4),), scan_age_s=2.0)
+    assert m._near_walls(stale, 1.0, 1.0, 0.0, grid) == []  # map has no walls

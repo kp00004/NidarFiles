@@ -344,3 +344,26 @@ class TestWallMemory:
         mem = WallMemory()
         PlanningGrid(CORRIDOR, cfg, None, mem)
         assert not PlanningGrid(self._with(38), cfg, None, mem).occupied[15]
+
+
+class TestScanSectors:
+    def test_closest_per_sector(self):
+        from explore_logic import scan_sector_points
+        # 720 beams, a wall 0.4 m to the left (y = +0.4), nothing else
+        n = 720
+        inc = 2 * math.pi / n
+        ranges = []
+        for k in range(n):
+            a = -math.pi + k * inc
+            s = math.sin(a)
+            ranges.append(0.4 / s if s > 0.05 else float("inf"))
+        pts = scan_sector_points(ranges, -math.pi, inc, 0.2, 12.0, 5.0)
+        assert 30 <= len(pts) <= 72
+        assert all(abs(y - 0.4) < 1e-6 for _, y in pts)
+        near = [p for p in pts if math.hypot(*p) < 0.6]
+        assert 10 <= len(near) <= 30  # about as many points as 0.1 m map wall cells
+
+    def test_ignores_too_close_and_invalid(self):
+        from explore_logic import scan_sector_points
+        pts = scan_sector_points([0.1, float("nan"), 0.0, 13.0, 1.0], 0.0, 0.01, 0.2, 12.0, 5.0)
+        assert pts == [(1.0 * math.cos(0.04), 1.0 * math.sin(0.04))]
