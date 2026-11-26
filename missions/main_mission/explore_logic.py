@@ -152,10 +152,11 @@ class FollowConfig:
     # a corridor wall at 416 s while the map said it was centred) can't move
     # it. One point per scan_sector_deg sector (the closest), so the push
     # sums about as many points as the map's 0.1 m wall cells. Returns
-    # closer than scan_min_range_m are ignored (the drone's own frame/guards:
-    # CHECK on the real drone what the RPLIDAR sees of the prop guards).
+    # closer than scan_min_range_m are ignored: the drone's own frame/props
+    # (the sim's Cartographer also drops < 0.3 m; the real one < 0.4 m,
+    # NIDAR_LIDAR_MIN_RANGE_M -- CHECK what the RPLIDAR sees of the guards).
     scan_repulsion: bool = True
-    scan_min_range_m: float = 0.2
+    scan_min_range_m: float = 0.3
     scan_sector_deg: float = 5.0
     scan_max_age_s: float = 0.5
     # Line of sight: the drone flies STRAIGHT at its setpoint, so the setpoint

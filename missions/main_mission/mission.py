@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import math
 import os
 import sys
 import threading
@@ -283,8 +284,19 @@ class MainMissionNode(Node):
         local = None if snap.position is None or snap.yaw is None else (snap.position[0], snap.position[1], snap.yaw)
         self.get_logger().info(
             f"DBG t={now:.2f} state={self._mission.state} slam={f(seen.slam_pose)} local={f(local)} "
-            f"tr={tr.x:.3f},{tr.y:.3f},{tr.yaw:.3f},{tr.scale:.3f},{int(tr.initialized)} goto={f(getattr(self, '_dbg_goto', None))}"
+            f"tr={tr.x:.3f},{tr.y:.3f},{tr.yaw:.3f},{tr.scale:.3f},{int(tr.initialized)} goto={f(getattr(self, '_dbg_goto', None))} "
+            f"scan={self._scan_summary(seen)}"
         )
+
+    @staticmethod
+    def _scan_summary(seen) -> str:
+        """closest return (m) and bearing (deg, LiDAR frame) + returns within 0.6 m"""
+        pts = seen.scan_points
+        if not pts:
+            return "None"
+        x, y = min(pts, key=lambda p: p[0] * p[0] + p[1] * p[1])
+        near = sum(1 for px, py in pts if px * px + py * py < 0.36)
+        return f"{math.hypot(x, y):.2f}@{math.degrees(math.atan2(y, x)):.0f},{near}"
 
     def _run(self, actions) -> None:
         self._log_change()
