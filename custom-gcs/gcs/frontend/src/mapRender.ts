@@ -57,6 +57,18 @@ export interface RenderMapOptions {
   cellPx?: number;
   /** The 1 m arena grid (radio ARENA_GRID); drawn over the SLAM cells. */
   arena?: ArenaGrid | null;
+  /** Turn the whole drawing by the arena grid's rotation so the 1 m grid
+   * (and the maze walls) sit square to the screen instead of a few degrees
+   * off (default: on whenever an arena grid is known). */
+  squareToGrid?: boolean;
+}
+
+/** Canvas size (px) that holds a w x h drawing turned by `theta` rad. */
+export function rotatedBounds(w: number, h: number, theta: number): { width: number; height: number } {
+  const c = Math.abs(Math.cos(theta));
+  const s = Math.abs(Math.sin(theta));
+  // - 1e-6: cos(pi/2) is 6e-17, not 0 -- don't let that add a pixel
+  return { width: Math.ceil(w * c + h * s - 1e-6), height: Math.ceil(w * s + h * c - 1e-6) };
 }
 
 /** Draws one frame of the occupancy map (+ overlays) onto `canvas`. Sizes
@@ -76,6 +88,7 @@ export function renderOccupancyMapCanvas(canvas: HTMLCanvasElement, options: Ren
     originY = 0,
     cellPx = 8,
     arena,
+    squareToGrid = true,
   } = options;
   if (map.data == null || map.width == null || map.height == null || map.resolution == null) {
     return;
@@ -83,15 +96,25 @@ export function renderOccupancyMapCanvas(canvas: HTMLCanvasElement, options: Ren
 
   const width = map.width * cellPx;
   const height = map.height * cellPx;
+  // The arena grid is rotated by theta (CCW, map frame). With north up on
+  // the canvas that shows as a CCW tilt; turning the canvas by +theta
+  // (clockwise on screen) squares the grid to the screen.
+  const theta = arena && squareToGrid ? (arena.theta_deg * Math.PI) / 180 : 0;
+  const outer = theta !== 0 ? rotatedBounds(width, height, theta) : { width, height };
   const dpr = window.devicePixelRatio || 1;
-  canvas.width = width * dpr;
-  canvas.height = height * dpr;
-  canvas.style.width = `${width}px`;
-  canvas.style.height = `${height}px`;
+  canvas.width = outer.width * dpr;
+  canvas.height = outer.height * dpr;
+  canvas.style.width = `${outer.width}px`;
+  canvas.style.height = `${outer.height}px`;
 
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
   ctx.scale(dpr, dpr);
+  if (theta !== 0) {
+    ctx.translate(outer.width / 2, outer.height / 2);
+    ctx.rotate(theta);
+    ctx.translate(-width / 2, -height / 2);
+  }
 
   // -- occupancy grid --
   for (let row = 0; row < map.height; row++) {

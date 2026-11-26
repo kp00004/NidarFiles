@@ -20,6 +20,8 @@
 #   start_sim.sh           headless Gazebo (works in WSL / over SSH)
 #   start_sim.sh --gui     also open the Gazebo window (watch the drone)
 #   start_sim.sh --world annex5   the rulebook v2.2 Annexure 5 reference arena (15 m, 1 m corridors)
+#   score a run (2nd WSL shell, before START): python3 sim/tools/score_run.py --record run.csv --maze annex5 --auto-stop
+#                                then again later: python3 sim/tools/score_run.py --csv run.csv --maze annex5
 #                                 instead of the default nidar_sim test maze (options combine)
 # Ctrl+C stops everything. Logs: ~/NidarFiles/logs/sim_<time>/ (or the repo's logs/)
 set -uo pipefail
