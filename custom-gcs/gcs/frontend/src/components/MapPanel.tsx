@@ -109,7 +109,7 @@ export default function MapPanel({ telemetry }: { telemetry: TelemetryResponse |
                 1 m grid: {arena.cols} × {arena.rows} cells — {counts.walls} walls, {counts.open} open,{" "}
                 {counts.unknown} unknown
                 {robotCell && ` — drone in cell (${robotCell[0]}, ${robotCell[1]})`}
-                {` — cell (0, 0) = take-off, rotated ${arena.theta_deg.toFixed(1)}°`}
+                {` — cell (0, 0) = take-off, rotated ${arena.theta_deg.toFixed(1)}° (map turned to square it)`}
                 {arena.age_s != null && arena.age_s > 10 && ` — grid ${arena.age_s} s old`}
               </>
             ) : (

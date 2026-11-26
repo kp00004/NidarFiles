@@ -9,6 +9,7 @@ from nidar_autonomy.map_grid import (
     OCCUPIED,
     SLAM_POSE_TYPE,
     UNKNOWN,
+    OCCUPIED_MIN,
     GridMeta,
     MapSender,
     coarsen,
@@ -59,6 +60,29 @@ def test_coarse_grid_is_aligned_to_cell_multiples():
 def test_occupied_wins_over_free_in_a_cell():
     meta, cells = coarsen([0, 100, 0, 0], 2, 2, 0.1, 0.0, 0.0, 0.25)
     assert cells[0] == OCCUPIED
+
+
+@pytest.mark.parametrize("fine_res", [0.05, 0.1])
+@pytest.mark.parametrize("diagonal", [False, True])
+def test_thin_one_hit_wall_survives_downsampling(fine_res, diagonal):
+    """A 1-fine-cell thick wall seen once (OCCUPIED_MIN = Cartographer's one
+    hit) in a free corridor must stay a continuous OCCUPIED line in the
+    0.25 m grid wherever it sits inside the coarse cells (straight at every
+    phase, and diagonal): the GCS map must not lose thin maze walls."""
+    n = int(round(3.0 / fine_res))
+    for shift in range(int(round(0.25 / fine_res))):
+        data = [0] * (n * n)
+        wall = []
+        for r in range(n):
+            c = (r + shift) % n if diagonal else n // 2 + shift
+            data[r * n + c] = OCCUPIED_MIN
+            wall.append((r, c))
+        meta, cells = coarsen(data, n, n, fine_res, 0.0, 0.0, 0.25)
+        expect = {
+            (math.floor((r + 0.5) * fine_res / 0.25), math.floor((c + 0.5) * fine_res / 0.25)) for r, c in wall
+        }
+        got = {(i // meta.width, i % meta.width) for i, v in enumerate(cells) if v == OCCUPIED}
+        assert got == expect
 
 
 def test_pack_unpack_round_trip():
