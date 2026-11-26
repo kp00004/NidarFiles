@@ -159,6 +159,14 @@ class FollowConfig:
     scan_min_range_m: float = 0.3
     scan_sector_deg: float = 5.0
     scan_max_age_s: float = 0.5
+    # Scan stop: never put the setpoint closer than scan_stop_m (along the
+    # direction of travel) to a live LiDAR return that lies within
+    # scan_stop_halfwidth_m of that line -- a last-line guard when the map is
+    # wrong (Gazebo annex5 grid run 142326, 2026-11-26: SLAM slipped 1.3 m in
+    # a long corridor, the plan later ran the drone head-on into a wall end
+    # at 551 s). Side walls of a centred 1 m corridor (0.46 m) don't count.
+    scan_stop_m: float = 0.45
+    scan_stop_halfwidth_m: float = 0.30
     # Line of sight: the drone flies STRAIGHT at its setpoint, so the setpoint
     # must be reachable in a straight line that keeps this clearance (wall-cell
     # centre distance, like ExploreConfig.hard_clearance_m). Otherwise the

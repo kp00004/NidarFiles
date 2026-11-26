@@ -579,7 +579,8 @@ class MainMission:
             self.detail = "no progress -- trying another way"
             return self._hold_here(snap)
         self._hold = None
-        return self._speed_actions() + [self._goto_map(cmd.target, cmd.yaw)]
+        target = self._scan_stop(seen, x, y, yaw, cmd.target)
+        return self._speed_actions() + [self._goto_map(target, cmd.yaw)]
 
     def _near_walls(self, seen: Perception, x: float, y: float, yaw: float, grid: PlanningGrid) -> List[Tuple[float, float]]:
         """Obstacle points (map frame) for the follower's wall push: the live
@@ -593,6 +594,32 @@ class MainMission:
             return [(x + px * cy - py * sy, y + px * sy + py * cy)
                     for px, py in seen.scan_points if px * px + py * py < r * r]
         return grid.wall_points_near((x, y), f.repulsion_radius_m)
+
+    def _scan_stop(self, seen: Perception, x: float, y: float, yaw: float,
+                   target: Tuple[float, float]) -> Tuple[float, float]:
+        """Shorten the step to `target` so it stops scan_stop_m short of any
+        live LiDAR return in its way (FollowConfig.scan_stop_m)."""
+        f = self.config.follow
+        if (not f.scan_repulsion or seen.scan_points is None or seen.scan_age_s is None
+                or seen.scan_age_s > f.scan_max_age_s):
+            return target
+        vx, vy = target[0] - x, target[1] - y
+        length = math.hypot(vx, vy)
+        if length < 1e-3:
+            return target
+        ux, uy = vx / length, vy / length
+        cy, sy = math.cos(yaw), math.sin(yaw)
+        allowed = length
+        for px, py in seen.scan_points:
+            mx, my = px * cy - py * sy, px * sy + py * cy  # map-frame offset from the drone
+            along = mx * ux + my * uy
+            if along <= 0 or along > length + f.scan_stop_m:
+                continue
+            if abs(mx * uy - my * ux) < f.scan_stop_halfwidth_m:
+                allowed = min(allowed, max(0.0, along - f.scan_stop_m))
+        if allowed >= length:
+            return target
+        return (x + ux * allowed, y + uy * allowed)
 
     def _speed_actions(self) -> List[Action]:
         """Slow until the map->local scale is learnt, then cruise (sent only

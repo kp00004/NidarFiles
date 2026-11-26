@@ -342,3 +342,21 @@ def test_near_walls_prefers_a_fresh_scan():
     assert len(pts) == 1 and abs(pts[0][0] - 0.6) < 1e-9 and abs(pts[0][1] - 1.0) < 1e-9
     stale = Perception(scan_points=((0.0, 0.4),), scan_age_s=2.0)
     assert m._near_walls(stale, 1.0, 1.0, 0.0, grid) == []  # map has no walls
+
+
+def test_scan_stop_shortens_a_step_into_a_wall():
+    from main_mission_logic import MainConfig, MainMission, Perception
+    m = MainMission(MainConfig())
+    # wall straight ahead (+x in the LiDAR frame) at 0.7 m, side walls 0.46 m
+    seen = Perception(scan_points=((0.7, 0.0), (0.7, 0.1), (0.0, 0.46), (0.3, -0.46)), scan_age_s=0.1)
+    tx, ty = m._scan_stop(seen, 0.0, 0.0, 0.0, (0.6, 0.0))
+    assert abs(tx - 0.25) < 1e-9 and ty == 0.0
+    # sideways step along the corridor: the side walls don't stop it
+    assert m._scan_stop(seen, 0.0, 0.0, 0.0, (0.0, -0.0)) == (0.0, -0.0)
+    t = m._scan_stop(Perception(scan_points=((0.0, 0.46),), scan_age_s=0.1), 0.0, 0.0, 0.0, (0.6, 0.0))
+    assert t == (0.6, 0.0)
+    # rotated: drone facing +y, wall 0.7 m ahead of the LiDAR = map +y
+    t = m._scan_stop(seen, 1.0, 1.0, math.pi / 2, (1.0, 1.6))
+    assert abs(t[1] - 1.25) < 1e-9
+    # stale scan: no change
+    assert m._scan_stop(Perception(scan_points=((0.7, 0.0),), scan_age_s=3.0), 0, 0, 0, (0.6, 0.0)) == (0.6, 0.0)
