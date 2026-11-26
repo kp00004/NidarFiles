@@ -63,7 +63,7 @@ stop_all() {
 trap 'say "interrupted"; stop_all; exit 130' INT TERM
 
 # -- 1/2. the sim ---------------------------------------------------------------------
-say "world=$WORLD  run dir=$RUN_DIR"
+say "world=$WORLD  explore=${NIDAR_EXPLORE:-frontier}  commit=$(git -C "$NIDAR_DIR" rev-parse --short HEAD 2>/dev/null)  run dir=$RUN_DIR"
 before=$(ls -d "$NIDAR_DIR"/logs/sim_* 2>/dev/null | sort | tail -1)
 setsid "$NIDAR_DIR/scripts/sim/start_sim.sh" --world "$WORLD" >"$RUN_DIR/start_sim.out" 2>&1 &
 SIM_PID=$!
