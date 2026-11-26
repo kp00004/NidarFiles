@@ -17,10 +17,18 @@ class OdomRestamp(Node):
     def __init__(self) -> None:
         super().__init__("odom_restamp")
         self._pub = self.create_publisher(Odometry, "/sim/odom", 50)
+        self._last_ns = 0
         self.create_subscription(Odometry, "/mavros/local_position/odom", self._on_odom, qos_profile_sensor_data)
 
     def _on_odom(self, msg: Odometry) -> None:
-        msg.header.stamp = self.get_clock().now().to_msg()
+        now = self.get_clock().now()
+        # Cartographer aborts on two odometry samples with the same stamp
+        # ("Check failed: data.time > ...", 2026-11-26): the sim clock ticks
+        # coarser than MAVROS publishes, and is 0 before /clock arrives.
+        if now.nanoseconds == 0 or now.nanoseconds <= self._last_ns:
+            return
+        self._last_ns = now.nanoseconds
+        msg.header.stamp = now.to_msg()
         msg.child_frame_id = "base_link"
         self._pub.publish(msg)
 
