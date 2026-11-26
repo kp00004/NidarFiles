@@ -94,7 +94,7 @@ export GZ_SIM_SYSTEM_PLUGIN_PATH="$AP_GAZEBO/build${GZ_SIM_SYSTEM_PLUGIN_PATH:+:
 export GZ_SIM_RESOURCE_PATH="$GEN/models:$AP_GAZEBO/models:$AP_GAZEBO/worlds${GZ_SIM_RESOURCE_PATH:+:$GZ_SIM_RESOURCE_PATH}"
 export NIDAR_SIM=1  # mission.py: only the Sim mission may start here
 
-OURS='gz sim.*nidar_main_mission|gz launch .*websocket|arducopter --model JSON|lib/nidar_autonomy/(radio_command_node|command_node|heartbeat_node)|missions/(hover|motor_test|main_mission)/mission\.py|cartographer_(node|occupancy_grid_node)|socat .*nidar_radio'
+OURS='gz sim.*nidar_main_mission|gz launch .*websocket|arducopter --model JSON|lib/nidar_autonomy/(radio_command_node|command_node|heartbeat_node)|missions/(hover|motor_test|main_mission)/mission\.py|cartographer_(node|occupancy_grid_node)|socat .*nidar_radio|static_transform_publisher.*laser'
 if pgrep -f "$OURS" >/dev/null; then
   say "STOP: parts of an earlier sim (or the drone stack) are still running:"
   pgrep -af "$OURS" | sed 's/^/    /'
@@ -147,10 +147,25 @@ run gz_bridge ros2 run ros_gz_bridge parameter_bridge \
 CARTO_SHARE="$(ros2 pkg prefix cartographer_ros)/share/cartographer_ros/configuration_files"
 CARTO_DIR="$LOG_DIR/cartographer"
 mkdir -p "$CARTO_DIR"
-cp "$CARTO_SHARE/revo_lds.lua" "$NIDAR_DIR/scripts/jetson/cartographer/nidar_2d.lua" "$CARTO_DIR/"
+cp "$CARTO_SHARE/revo_lds.lua" "$NIDAR_DIR/scripts/jetson/cartographer/nidar_2d.lua" \
+  "$NIDAR_DIR/scripts/jetson/cartographer/nidar_2d_odom.lua" "$CARTO_DIR/"
 sed -i "s/^TRAJECTORY_BUILDER_2D.min_range = .*/TRAJECTORY_BUILDER_2D.min_range = 0.3/" "$CARTO_DIR/nidar_2d.lua"
-run cartographer ros2 run cartographer_ros cartographer_node \
-  -configuration_directory "$CARTO_DIR" -configuration_basename nidar_2d.lua --ros-args -p use_sim_time:=true
+# SLAM input: "odom" (default) = LiDAR + the FCU's flow odometry (nidar_2d_odom.lua;
+# LiDAR only slipped 1.3-2 m along annex5's long corridors, 2026-11-26),
+# "lidar" = LiDAR only, exactly the drone's default nidar_2d.lua.
+SIM_SLAM="${NIDAR_SIM_SLAM:-odom}"
+if [ "$SIM_SLAM" = odom ]; then
+  run lidar_tf ros2 run tf2_ros static_transform_publisher --frame-id base_link --child-frame-id laser \
+    --ros-args -p use_sim_time:=true
+  run cartographer ros2 run cartographer_ros cartographer_node \
+    -configuration_directory "$CARTO_DIR" -configuration_basename nidar_2d_odom.lua \
+    --ros-args -p use_sim_time:=true -r odom:=/mavros/local_position/odom
+  say "SLAM: Cartographer LiDAR + FCU odometry (NIDAR_SIM_SLAM=lidar: LiDAR only)"
+else
+  run cartographer ros2 run cartographer_ros cartographer_node \
+    -configuration_directory "$CARTO_DIR" -configuration_basename nidar_2d.lua --ros-args -p use_sim_time:=true
+  say "SLAM: Cartographer LiDAR only"
+fi
 run cartographer_grid ros2 run cartographer_ros cartographer_occupancy_grid_node \
   -resolution 0.1 -publish_period_sec 1.0 --ros-args -p use_sim_time:=true
 

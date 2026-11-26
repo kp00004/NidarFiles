@@ -54,7 +54,7 @@ stop_all() {
     [ -n "$SIM_PID" ] && kill -INT -- "-$SIM_PID" 2>/dev/null
     sleep 5
     [ -n "$SIM_PID" ] && kill -KILL -- "-$SIM_PID" 2>/dev/null
-    pkill -INT -f 'gz sim.*nidar_main_mission|gz launch .*websocket|arducopter --model JSON|lib/nidar_autonomy/(radio_command_node|command_node|heartbeat_node)|missions/(hover|motor_test|main_mission)/mission\.py|cartographer_(node|occupancy_grid_node)|socat .*nidar_radio|mavros_node|parameter_bridge' 2>/dev/null
+    pkill -INT -f 'gz sim.*nidar_main_mission|gz launch .*websocket|arducopter --model JSON|lib/nidar_autonomy/(radio_command_node|command_node|heartbeat_node)|missions/(hover|motor_test|main_mission)/mission\.py|cartographer_(node|occupancy_grid_node)|socat .*nidar_radio|mavros_node|parameter_bridge|static_transform_publisher.*laser' 2>/dev/null
     sleep 3
     pkill -KILL -f 'gz sim.*nidar_main_mission|arducopter --model JSON|socat .*nidar_radio' 2>/dev/null
     rm -f /tmp/nidar_radio
