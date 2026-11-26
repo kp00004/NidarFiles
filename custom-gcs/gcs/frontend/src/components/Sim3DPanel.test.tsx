@@ -67,6 +67,17 @@ const flush = async (ms = 0) => {
   });
 };
 
+// The panel lazy-loads gzweb (mocked) and the real three.js. On a cold module
+// cache the three.js import takes real I/O time, so a fixed number of flushes
+// is not enough for the first test (it failed ~1 run in 2). Wait for the
+// SceneManager to exist instead.
+const viewerLoaded = async () => {
+  await flush();
+  await act(async () => {
+    await vi.waitFor(() => expect(instances).toHaveLength(1), { timeout: 10000, interval: 10 });
+  });
+};
+
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame", "setTimeout", "performance"] });
 });
@@ -77,8 +88,7 @@ afterEach(() => {
 
 async function connected() {
   render(<Sim3DPanel url="ws://127.0.0.1:9010" />);
-  await flush(); // dynamic imports
-  await flush(10);
+  await viewerLoaded(); // dynamic imports
   act(() => status$.next(true));
   return instances[0];
 }
@@ -86,8 +96,7 @@ async function connected() {
 describe("Sim3DPanel", () => {
   it("connects gzweb to the sim websocket and shows the status", async () => {
     render(<Sim3DPanel url="ws://127.0.0.1:9010" />);
-    await flush();
-    await flush(10);
+    await viewerLoaded();
     expect(instances).toHaveLength(1);
     expect(instances[0].config).toEqual({ elementId: "gz-sim-3d", websocketUrl: "ws://127.0.0.1:9010" });
     expect(screen.getByTestId("sim3d-status").textContent).toContain("connecting");

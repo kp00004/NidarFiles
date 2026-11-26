@@ -30,7 +30,13 @@ export const COLOR_GRID_ENTRY = "rgba(56, 139, 253, 0.22)"; // accent, transluce
 // same encoding with different meaning -- see
 // CHECKPOINT/docs/gcs_telemetry_contract.md).
 const UNKNOWN = -1;
-const OCCUPIED_THRESHOLD = 65;
+// Map wall threshold = onboard-autonomy map_grid.py OCCUPIED_MIN (55: one
+// Cartographer hit). The radio map arrives as 0/100/-1 so any threshold
+// works there, but a fine /map (rosbridge) draws thin maze walls at 50-64
+// for a long time -- the old 65 painted those as free floor.
+export const MAP_OCCUPIED_MIN = 55;
+// /coverage_grid marks searched cells 100; unchanged.
+const COVERAGE_SEARCHED_MIN = 65;
 
 function worldToCanvas(
   x: number,
@@ -117,13 +123,22 @@ export function renderOccupancyMapCanvas(canvas: HTMLCanvasElement, options: Ren
   }
 
   // -- occupancy grid --
-  for (let row = 0; row < map.height; row++) {
-    for (let col = 0; col < map.width; col++) {
-      const v = map.data[row * map.width + col];
-      ctx.fillStyle = v === UNKNOWN ? COLOR_UNKNOWN : v >= OCCUPIED_THRESHOLD ? COLOR_OCCUPIED : COLOR_FREE;
-      // Canvas Y grows downward; occupancy grid Y grows "up" (world
-      // convention) -- flip the row so north is up on screen.
-      ctx.fillRect(col * cellPx, (map.height - 1 - row) * cellPx, cellPx, cellPx);
+  // Floor/unknown first, walls in a second pass, so a 1-cell wall is never
+  // painted over by a neighbour. When the drawing is turned, cells overlap
+  // by half a pixel: anti-aliased edges of turned squares otherwise leave
+  // see-through seams between every cell.
+  const pad = theta !== 0 ? 0.5 : 0;
+  for (const walls of [false, true]) {
+    for (let row = 0; row < map.height; row++) {
+      for (let col = 0; col < map.width; col++) {
+        const v = map.data[row * map.width + col];
+        const wall = v !== UNKNOWN && v >= MAP_OCCUPIED_MIN;
+        if (wall !== walls) continue;
+        ctx.fillStyle = wall ? COLOR_OCCUPIED : v === UNKNOWN ? COLOR_UNKNOWN : COLOR_FREE;
+        // Canvas Y grows downward; occupancy grid Y grows "up" (world
+        // convention) -- flip the row so north is up on screen.
+        ctx.fillRect(col * cellPx - pad, (map.height - 1 - row) * cellPx - pad, cellPx + 2 * pad, cellPx + 2 * pad);
+      }
     }
   }
 
@@ -134,7 +149,7 @@ export function renderOccupancyMapCanvas(canvas: HTMLCanvasElement, options: Ren
     for (let row = 0; row < coverage.height; row++) {
       for (let col = 0; col < coverage.width; col++) {
         const v = coverage.data[row * coverage.width + col];
-        if (v >= OCCUPIED_THRESHOLD) {
+        if (v >= COVERAGE_SEARCHED_MIN) {
           ctx.fillStyle = COLOR_SEARCHED;
           ctx.fillRect(col * covCellPx, (coverage.height - 1 - row) * covCellPy, covCellPx, covCellPy);
         }
