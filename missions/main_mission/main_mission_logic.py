@@ -46,6 +46,7 @@ from explore_logic import (
     FollowConfig,
     PathFollower,
     PlanningGrid,
+    WallMemory,
     path_length,
     plan_path,
 )
@@ -281,6 +282,7 @@ class MainMission:
         self._shown_goal: Optional[Tuple[float, float]] = None
         self._grid: Optional[PlanningGrid] = None
         self._grid_source: Optional[dict] = None  # the /map dict it was built from (kept, so `is` is safe)
+        self._wall_memory = WallMemory()  # walls the /map once showed (ExploreConfig.wall_memory_at)
 
     # -- operator commands ----------------------------------------------------
 
@@ -600,7 +602,7 @@ class MainMission:
     def _planning_grid(self, map_grid: dict) -> PlanningGrid:
         """Rebuilt only when a new /map arrives (~1 Hz), not every tick."""
         if self._grid is None or self._grid_source is not map_grid:
-            self._grid = PlanningGrid(map_grid, self.config.explore, self._entry)
+            self._grid = PlanningGrid(map_grid, self.config.explore, self._entry, self._wall_memory)
             self._grid_source = map_grid
         return self._grid
 

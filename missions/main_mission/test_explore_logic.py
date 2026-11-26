@@ -4,7 +4,7 @@ import math
 import pytest
 
 from explore_logic import (
-    EntryPose, ExploreConfig, Explorer, FollowConfig, PathFollower, PlanningGrid, plan_path,
+    EntryPose, ExploreConfig, Explorer, FollowConfig, PathFollower, PlanningGrid, WallMemory, plan_path,
 )
 
 
@@ -284,3 +284,63 @@ class TestLineOfSight:
         pose = (1.9, 0.6)  # just before the wall end, lower corridor
         cmd = f.step(0.0, pose, 0.0, [], g.segment_clearance)
         assert g.segment_clearance(pose, cmd.target) >= 0.36
+
+
+class TestWallMemory:
+    """Gazebo annex5 run 081801: SLAM drift carved a mapped wall out of the
+    /map (72 -> 38) and the path went through it."""
+
+    @staticmethod
+    def _with(rows_value, base=CORRIDOR, row=0):
+        g = {"info": base["info"], "data": list(base["data"])}
+        w = g["info"]["width"]
+        for c in range(1, w - 1):
+            g["data"][row * w + c] = rows_value
+        return g
+
+    def test_carved_wall_is_kept(self):
+        cfg = ExploreConfig(hard_clearance_m=0.3)
+        mem = WallMemory()
+        PlanningGrid(CORRIDOR, cfg, None, mem)  # bottom wall seen solid (100)
+        carved = self._with(38)  # later map: bottom wall eroded to "free-ish"
+        assert not PlanningGrid(carved, cfg).occupied[15]  # without memory: gone
+        g = PlanningGrid(carved, cfg, None, mem)
+        assert g.occupied[15] and g.remembered > 0
+        assert not g.free((15, 2))  # still inflated next to the wall
+
+    def test_clearly_free_forgets(self):
+        cfg = ExploreConfig(hard_clearance_m=0.3)
+        mem = WallMemory()
+        PlanningGrid(CORRIDOR, cfg, None, mem)
+        g = PlanningGrid(self._with(5), cfg, None, mem)
+        assert not g.occupied[15]
+        g2 = PlanningGrid(self._with(38), cfg, None, mem)
+        assert not g2.occupied[15]  # forgotten for good once seen clearly free
+
+    def test_unknown_does_not_forget(self):
+        cfg = ExploreConfig(hard_clearance_m=0.3)
+        mem = WallMemory()
+        PlanningGrid(CORRIDOR, cfg, None, mem)
+        g = PlanningGrid(self._with(-1), cfg, None, mem)
+        assert g.occupied[15]
+
+    def test_survives_map_growth(self):
+        cfg = ExploreConfig(hard_clearance_m=0.3)
+        mem = WallMemory()
+        PlanningGrid(CORRIDOR, cfg, None, mem)
+        # same world, the map grew by 5 cells to the left/bottom (origin moves)
+        rows = ["#" * 30] + ["#" + "." * 28 + "#"] * 10 + ["#" + "." * 28 + "#"]
+        rows = [("?" * 5) + r for r in rows] + ["?" * 35] * 5
+        grown = grid_from_rows(rows, origin=(-0.5, -0.5))
+        w = grown["info"]["width"]
+        for c in range(6, 34):
+            grown["data"][5 * w + c] = 38  # old bottom wall row (world y 0.05), carved
+        g = PlanningGrid(grown, cfg, None, mem)
+        # the old bottom wall (world y 0.05) is now carved but remembered
+        assert g.occupied[g.cell((1.5, 0.05))[1] * g.width + g.cell((1.5, 0.05))[0]]
+
+    def test_off_by_config(self):
+        cfg = ExploreConfig(hard_clearance_m=0.3, wall_memory_at=0)
+        mem = WallMemory()
+        PlanningGrid(CORRIDOR, cfg, None, mem)
+        assert not PlanningGrid(self._with(38), cfg, None, mem).occupied[15]

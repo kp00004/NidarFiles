@@ -109,6 +109,16 @@ class ExploreConfig:
     # frontier this close to a goal already reached (Main Mission (Sim)
     # 2026-10-21 ping-ponged between two such goals).
     reached_radius_m: float = 0.75
+    # Wall memory: a planning cell that was once a confident wall (/map value
+    # >= wall_memory_at) stays a wall for planning, clearance and repulsion
+    # until the map shows ALL of it clearly free (< wall_forget_below).
+    # Cartographer without loop closure lets submaps drift ~0.1 m / 2-3 deg
+    # apart, and the newer submap's rays then carve a thin wall seen earlier
+    # from its other side out of the /map (Gazebo annex5 run 081801,
+    # 2026-11-26: row-0 south wall 72 -> 38, the path went through it, wall
+    # hit at 379 s). The arena is static: a wall that was solid stays. 0 = off.
+    wall_memory_at: int = 65
+    wall_forget_below: int = 15
     # Exploration strategy: "frontier" (free-space frontiers, A* over the
     # clearance grid) or "grid" (the rulebook's 1 m modular grid: cells,
     # open/wall/unknown cell edges, paths through cell centres -- GridExplorer).
@@ -198,12 +208,56 @@ def in_bounds(entry: "EntryPose", x: float, y: float, cfg: "ExploreConfig") -> b
 # --------------------------------------------------------------------------- grid
 
 
+class WallMemory:
+    """Planning cells that were confident walls in an earlier /map, keyed on
+    a fixed world lattice (the /map origin moves as the map grows). See
+    ExploreConfig.wall_memory_at."""
+
+    def __init__(self) -> None:
+        self.cells: set = set()
+        self.res: Optional[float] = None
+
+    def _key(self, x: float, y: float) -> Tuple[int, int]:
+        return (math.floor(x / self.res + 1e-6), math.floor(y / self.res + 1e-6))
+
+    def apply(self, grid: "PlanningGrid", occupied: bytearray, peak: bytearray, cfg: ExploreConfig) -> int:
+        """`peak[i]` = 1 + the highest /map value in planning cell i (0 =
+        unknown). Learn this map's confident walls, then mark remembered walls
+        the map no longer shows (unless now clearly free) as occupied.
+        Returns how many cells were added back."""
+        if self.res is None or abs(self.res - grid.res) > 1e-9:
+            self.cells, self.res = set(), grid.res
+        w = grid.width
+        for i in range(w * grid.height):
+            if peak[i] > cfg.wall_memory_at:
+                self.cells.add(self._key(*grid.center((i % w, i // w))))
+        added = 0
+        forget = []
+        for key in self.cells:
+            c = (math.floor(((key[0] + 0.5) * self.res - grid.origin[0]) / grid.res),
+                 math.floor(((key[1] + 0.5) * self.res - grid.origin[1]) / grid.res))
+            if not grid.inside(c):
+                continue
+            i = c[1] * w + c[0]
+            if occupied[i]:
+                continue
+            if 0 < peak[i] <= cfg.wall_forget_below:
+                forget.append(key)  # every part of it seen clearly free: really gone
+                continue
+            occupied[i] = 1
+            added += 1
+        for key in forget:
+            self.cells.discard(key)
+        return added
+
+
 class PlanningGrid:
     """The /map dict (frontier_detector's shape: info.resolution/width/height/
     origin.position, row-major data, -1 unknown, 0..100 occupancy) reduced
     to a traversable/blocked grid for A*."""
 
-    def __init__(self, grid: dict, cfg: ExploreConfig, entry: Optional[EntryPose] = None) -> None:
+    def __init__(self, grid: dict, cfg: ExploreConfig, entry: Optional[EntryPose] = None,
+                 wall_memory: Optional["WallMemory"] = None) -> None:
         info = grid["info"]
         self.src_res = float(info["resolution"])
         src_w, src_h = int(info["width"]), int(info["height"])
@@ -216,6 +270,7 @@ class PlanningGrid:
         n = self.width * self.height
         occupied = bytearray(n)
         free = bytearray(n)  # at least one source cell confidently free
+        peak = bytearray(n)  # 1 + the highest /map value among the source cells (0 = all unknown)
         for row in range(src_h):
             crow = row // factor
             base = row * src_w
@@ -226,6 +281,11 @@ class PlanningGrid:
                     occupied[i] = 1
                 elif 0 <= v < cfg.free_below:
                     free[i] = 1
+                if v >= peak[i]:
+                    peak[i] = v + 1
+        self.remembered = 0  # walls kept from earlier maps that this /map no longer shows
+        if wall_memory is not None and cfg.wall_memory_at > 0:
+            self.remembered = wall_memory.apply(self, occupied, peak, cfg)
         self.occupied = occupied
         self.seen_free = free
         # clearance field: distance (m) from each cell centre to the nearest
@@ -819,7 +879,7 @@ def _point_along(path: Sequence[Point], index: int, pose: Point, distance: float
 
 __all__ = [
     "Choice", "EntryPose", "ExploreConfig", "Explorer", "FollowCommand", "FollowConfig",
-    "PathFollower", "PlanningGrid", "normalize_grid", "path_length", "plan_path", "wrap",
+    "PathFollower", "PlanningGrid", "WallMemory", "normalize_grid", "path_length", "plan_path", "wrap",
 ]
 
 
