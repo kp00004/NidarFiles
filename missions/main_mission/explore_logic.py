@@ -266,6 +266,7 @@ class WallMemory:
                 forget.append(key)  # every part of it seen clearly free: really gone
                 continue
             occupied[i] = 1
+            peak[i] = max(peak[i], cfg.wall_memory_at + 1)  # counts as a solid wall
             added += 1
         for key in forget:
             self.cells.discard(key)
@@ -305,6 +306,7 @@ class PlanningGrid:
                 if v >= peak[i]:
                     peak[i] = v + 1
         self.remembered = 0  # walls kept from earlier maps that this /map no longer shows
+        self.peak = peak
         if wall_memory is not None and cfg.wall_memory_at > 0:
             self.remembered = wall_memory.apply(self, occupied, peak, cfg)
         self.occupied = occupied
@@ -932,6 +934,14 @@ __all__ = [
 # every replan picks the next cell, so straight runs flow and turns are clean.
 
 OPEN, WALL, UNKNOWN = 1, 2, 0
+# A cell edge only counts as a WALL (explored, never visited) where the map is
+# clearly a wall (>= 55, the radio/GCS arena-grid threshold). Cartographer
+# leaves 'not sure' cells at exactly 50 (= ExploreConfig.occupied_at, still
+# avoided by the planner): in Gazebo annex5 grid run 153100 (2026-11-26) a
+# line of 50s across the only way on (x 13.5, y 6.5-7.5) was taken for a wall
+# and the maze was declared 'complete' at 29 %. Now that edge stays UNKNOWN,
+# so the drone goes and looks.
+GRID_WALL_AT = 55
 _EDGE_DIRS = ((1, 0), (-1, 0), (0, 1), (0, -1))
 
 
@@ -1059,7 +1069,8 @@ def classify_edge(grid: "PlanningGrid", lat: Lattice, c: Tuple[int, int], d: Tup
             x = mx + vx * t + ux * w
             y = my + vy * t + uy * w
             cc = grid.cell((x, y))
-            if grid.inside(cc) and grid.occupied[cc[1] * grid.width + cc[0]]:
+            k = cc[1] * grid.width + cc[0]
+            if grid.inside(cc) and grid.occupied[k] and grid.peak[k] > GRID_WALL_AT:
                 hit = True
                 break
         rows_hit += hit
