@@ -94,7 +94,7 @@ export GZ_SIM_SYSTEM_PLUGIN_PATH="$AP_GAZEBO/build${GZ_SIM_SYSTEM_PLUGIN_PATH:+:
 export GZ_SIM_RESOURCE_PATH="$GEN/models:$AP_GAZEBO/models:$AP_GAZEBO/worlds${GZ_SIM_RESOURCE_PATH:+:$GZ_SIM_RESOURCE_PATH}"
 export NIDAR_SIM=1  # mission.py: only the Sim mission may start here
 
-OURS='gz sim.*nidar_main_mission|gz launch .*websocket|arducopter --model JSON|lib/nidar_autonomy/(radio_command_node|command_node|heartbeat_node)|missions/(hover|motor_test|main_mission)/mission\.py|cartographer_(node|occupancy_grid_node)|socat .*nidar_radio|static_transform_publisher.*laser'
+OURS='gz sim.*nidar_main_mission|gz launch .*websocket|arducopter --model JSON|lib/nidar_autonomy/(radio_command_node|command_node|heartbeat_node)|missions/(hover|motor_test|main_mission)/mission\.py|cartographer_(node|occupancy_grid_node)|socat .*nidar_radio|static_transform_publisher.*laser|odom_restamp'
 if pgrep -f "$OURS" >/dev/null; then
   say "STOP: parts of an earlier sim (or the drone stack) are still running:"
   pgrep -af "$OURS" | sed 's/^/    /'
@@ -157,9 +157,11 @@ SIM_SLAM="${NIDAR_SIM_SLAM:-odom}"
 if [ "$SIM_SLAM" = odom ]; then
   run lidar_tf ros2 run tf2_ros static_transform_publisher --frame-id base_link --child-frame-id laser \
     --ros-args -p use_sim_time:=true
+  # MAVROS stamps with wall time, /scan with sim time: restamp the odometry
+  run odom_restamp python3 "$NIDAR_DIR/sim/tools/odom_restamp.py" --ros-args -p use_sim_time:=true
   run cartographer ros2 run cartographer_ros cartographer_node \
     -configuration_directory "$CARTO_DIR" -configuration_basename nidar_2d_odom.lua \
-    --ros-args -p use_sim_time:=true -r odom:=/mavros/local_position/odom
+    --ros-args -p use_sim_time:=true -r odom:=/sim/odom
   say "SLAM: Cartographer LiDAR + FCU odometry (NIDAR_SIM_SLAM=lidar: LiDAR only)"
 else
   run cartographer ros2 run cartographer_ros cartographer_node \
