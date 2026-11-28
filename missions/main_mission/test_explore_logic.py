@@ -467,3 +467,19 @@ class TestPauses:
         home.set_path(path, 0.0, pauses=False)
         cmd = home.step(0.0, (1.0, 0.05), 0.0, [])
         assert home._dwell_until is None and cmd.target[1] > 0.1  # carries on round the corner
+
+
+class TestFrontierByFlyingDistance:
+    def test_prefers_the_frontier_that_is_nearer_to_fly_to(self):
+        w = 60
+        top = ["#" + "?" * 3 + "." * (w - 5) + "#"] * 9
+        divider = ["#" * 45 + "." * 14 + "#"] * 2
+        bottom = ["#" + "." * (w - 10) + "?" * 8 + "#"] * 9
+        rows = ["#" * w] + top + divider + bottom + ["#" * w]
+        grid = grid_from_rows(rows)
+        ex = Explorer(ExploreConfig(hard_clearance_m=0.3, min_frontier_cells=3, sweep_radius_m=50.0))
+        choice = ex.choose(grid, (0.8, 0.5), EntryPose(0.8, 0.5, 0.0))
+        assert choice is not None
+        # the unknown strip above the divider is ~1.2 m away in a straight
+        # line but ~10 m to fly; the one at the end of this corridor ~4.5 m
+        assert choice.goal[0] > 4.0 and choice.goal[1] < 1.0

@@ -38,7 +38,7 @@ from __future__ import annotations
 import copy
 import math
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from nidar_autonomy.exploration_policy import (
@@ -499,6 +499,31 @@ class PlanningGrid:
                 queue.append(nxt)
         return seen
 
+    def distances_from(self, p: Point, snap_m: float) -> Dict[Cell, float]:
+        """reachable_from with the flying distance (m) to every cell
+        (Dijkstra with A*'s moves, no clearance cost)."""
+        s = self.nearest_free(p, snap_m)
+        if s is None:
+            return {}
+        start = self.cell(s)
+        dist: Dict[Cell, float] = {start: math.hypot(s[0] - p[0], s[1] - p[1])}
+        heap = [(dist[start], start)]
+        while heap:
+            d, cur = heapq.heappop(heap)
+            if d > dist.get(cur, math.inf):
+                continue
+            for dc, dr, step in _MOVES:
+                nxt = (cur[0] + dc, cur[1] + dr)
+                if not self.free(nxt):
+                    continue
+                if dc and dr and not (self.free((cur[0] + dc, cur[1])) and self.free((cur[0], cur[1] + dr))):
+                    continue
+                nd = d + step * self.res
+                if nd < dist.get(nxt, math.inf):
+                    dist[nxt] = nd
+                    heapq.heappush(heap, (nd, nxt))
+        return dist
+
     def wall_points_near(self, p: Point, radius_m: float) -> List[Point]:
         """Centres of occupied (not merely inflated) cells within radius."""
         c0 = self.cell(p)
@@ -649,6 +674,33 @@ class Explorer:
         if self.goal == goal:
             self.goal = None
 
+    def _by_path_distance(self, scored, grid: PlanningGrid, dist: Dict[Cell, float], pose: Point):
+        """Re-cost each target with the flying distance to the reachable cell
+        nearest it (within approach_radius_m) instead of the straight line;
+        unreachable ones keep their cost + a large penalty (tried last)."""
+        c = self.cfg
+        reach = math.ceil(c.approach_radius_m / grid.res)
+        out = []
+        for t in scored:
+            c0 = grid.cell((t.x, t.y))
+            best = None
+            for dr in range(-reach, reach + 1, 2):
+                for dc in range(-reach, reach + 1, 2):
+                    k = (c0[0] + dc, c0[1] + dr)
+                    if k in dist:
+                        q = grid.center(k)
+                        off = math.hypot(q[0] - t.x, q[1] - t.y)
+                        if off <= c.approach_radius_m:
+                            v = dist[k] + off
+                            if best is None or v < best:
+                                best = v
+            if best is None:
+                out.append(replace(t, cost=t.cost + 1000.0))
+                continue
+            out.append(replace(t, cost=t.cost - t.distance + best, distance=best))
+        out.sort(key=lambda t: t.cost)
+        return out
+
     def choose(self, grid_dict: dict, pose: Point, entry: EntryPose, grid: Optional[PlanningGrid] = None) -> Optional[Choice]:
         """Best reachable frontier and the path to it, or None (= nothing
         reachable left to explore right now)."""
@@ -668,10 +720,15 @@ class Explorer:
             hysteresis_bonus=c.hysteresis_bonus, visit_cell_size=c.visit_cell_m,
             visit_weight=c.visit_weight, visit_radius=c.visit_radius_m, max_failures=c.max_failures,
         )
+        # Rank by FLYING distance, not straight-line: in a maze a frontier
+        # 2 m away through a wall can be 12 m round, and as the drone moved
+        # the straight-line order flipped -- it ping-ponged between two goals
+        # for minutes (Gazebo annex5 run 20261128_211538, 2026-11-29).
+        reachable = grid.distances_from(pose, c.snap_radius_m)
+        scored = self._by_path_distance(scored, grid, reachable, pose)
         # local-first (apply_sweep_radius), the far ones only as fallbacks
         near = apply_sweep_radius(scored, c.sweep_radius_m)
         scored = near + [t for t in scored if t not in near]
-        reachable = grid.reachable_from(pose, c.snap_radius_m)
         tried = 0
         seen = set()
         for target in scored:
