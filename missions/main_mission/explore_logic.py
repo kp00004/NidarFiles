@@ -78,7 +78,12 @@ class ExploreConfig:
     free_below: int = 48  # /map value counted as free
     min_frontier_cells: int = 6
     snap_radius_m: float = 1.0  # frontier/start -> nearest free planning cell
-    max_goal_attempts: int = 5  # frontiers tried per choose() before giving up
+    max_goal_attempts: int = 5  # frontiers tried per choose() (path plans) before giving up
+    # Frontiers that no reachable cell can see are skipped without using up an
+    # attempt (maze_bench 2026-11-29, random arena 35: hall frontiers beyond
+    # the arena's side wall took all 5 attempts three replans in a row ->
+    # 'map complete' at 58 s with 16 % seen and 20 frontiers left inside).
+    max_unreachable_checks: int = 40
     # Fly to the REACHABLE cell nearest a frontier (within approach_radius_m),
     # not to the frontier itself: in 1 m corridors the cells between the
     # drone and a frontier are often still "not sure" (seen once) and so
@@ -96,6 +101,26 @@ class ExploreConfig:
     # 2026-11-25: 2% coverage) and would collect geofence penalties.
     entry_funnel_depth_m: float = 0.7
     entry_funnel_halfwidth_m: float = 0.8
+    # Entry corner (detect_entry_corner): the rulebook's entry gap is at an
+    # arena CORNER, so on one side of the gap the arena's side wall runs
+    # straight ahead from the gap edge, with the hall right outside it. Past
+    # the funnel the drone could slip round that wall's end and explore the
+    # hall along the OUTSIDE of the arena (maze_bench 2026-11-29: 3 % of
+    # frontier runs never got in, 0.9 % seen, then 'no path back to the
+    # entry' -- the funnel blocks the way back; grid runs went outside late
+    # and landed out there). Once the corner side is known, anything further
+    # than its wall + corner_block_margin_m to that side is out of bounds for
+    # the first corner_block_depth_m ahead: the outside strip is cut off from
+    # the entry, and no arena cell is beyond that wall. Detection is strict
+    # (wall line on one side only, side wall found near the gap) and leaves
+    # the old behaviour when unsure. 0 depth = off.
+    corner_block_depth_m: float = 3.0
+    corner_block_margin_m: float = 0.15  # < hard clearance - half a cell: the strip outside the wall stays sealed
+    corner_probe_near_m: float = 1.0  # entry-wall probe band to each side of the gap
+    corner_probe_far_m: float = 2.5
+    corner_wall_min_frac: float = 0.6  # arena side: the entry wall line shows in this much of the band
+    corner_open_max_frac: float = 0.3  # corner side: at most this much (hall clutter)
+    corner_edge_max_m: float = 1.2  # the corner side wall must be this close to the start, sideways
     max_range_m: float = 21.5  # ~15 m x 15 m arena diagonal
     # exploration_policy weights (its own defaults, from gps_denied)
     min_goal_distance_m: float = 0.7
@@ -120,6 +145,14 @@ class ExploreConfig:
     # 8.2) for 90 s, 'no progress' every ~12 s). None = the old behaviour.
     goal_switch_margin_m: Optional[float] = 1.0
     goal_keep_radius_m: float = 1.0  # the current goal's frontier: the one whose centre is this close
+    # Stuck on the way to a frontier failed_area_max times within
+    # failed_area_radius_m: give that frontier up (frontier mode). maze_bench
+    # 2026-11-29, random arena 33: 'no progress' every ~15 s for 160 s,
+    # alternating between one far goal and a frontier whose centre drifted
+    # (3.8,-6.2) -> (4.0,-7.3) -> (3.0,-6.5), so its blacklist count (keyed
+    # on the exact centre) never reached max_failures. 0 = off.
+    failed_area_radius_m: float = 1.2
+    failed_area_max: int = 2
     # Wall memory: a planning cell that was once a confident wall (/map value
     # >= wall_memory_at) stays a wall for planning, clearance and repulsion
     # until the map shows ALL of it clearly free (< wall_forget_below).
@@ -219,6 +252,11 @@ class EntryPose:
     x: float
     y: float
     yaw: float
+    # The arena's corner beside the entry gap (detect_entry_corner): +1 = to
+    # the left of the entry heading, -1 = right, 0 = not known. corner_edge_m
+    # = how far that side's arena wall is from the start (side distance).
+    corner_side: int = 0
+    corner_edge_m: float = math.inf
 
     def ahead(self, x: float, y: float) -> float:
         """Signed distance of (x, y) along the entry heading."""
@@ -235,9 +273,62 @@ def in_bounds(entry: "EntryPose", x: float, y: float, cfg: "ExploreConfig") -> b
     a = entry.ahead(x, y)
     if a < -cfg.behind_start_m:
         return False
-    if a < cfg.entry_funnel_depth_m and abs(entry.side(x, y)) > cfg.entry_funnel_halfwidth_m:
+    side = entry.side(x, y)
+    if a < cfg.entry_funnel_depth_m and abs(side) > cfg.entry_funnel_halfwidth_m:
+        return False
+    if entry.corner_side and a < cfg.corner_block_depth_m             and entry.corner_side * side > entry.corner_edge_m + cfg.corner_block_margin_m:
         return False
     return math.hypot(x - entry.x, y - entry.y) <= cfg.max_range_m
+
+
+def detect_entry_corner(grid: "PlanningGrid", entry: "EntryPose", cfg: "ExploreConfig") -> Optional[Tuple[int, float]]:
+    """(corner_side, corner_edge_m) of the arena corner beside the entry gap,
+    or None while unsure.
+
+    From the launch spot just outside the gap the LiDAR sees the arena's
+    entry (south) wall running sideways from the gap on the ARENA side; on
+    the corner side that wall ends at the gap and the arena's side wall runs
+    straight ahead from there. So: probe a band beside the gap (side
+    corner_probe_near..far, a little ahead of the start) on both sides; the
+    arena side must show a wall in most of it, the corner side in little of
+    it. Then the corner side wall = the nearest wall, sideways, just past the
+    entry wall line on the corner side."""
+    if cfg.corner_block_depth_m <= 0:
+        return None
+    step = grid.res / 2  # half a cell: every cell along a probe line gets sampled
+    ce, se = math.cos(entry.yaw), math.sin(entry.yaw)
+
+    def occ(a: float, s: float) -> bool:
+        x = entry.x + a * ce - s * se
+        y = entry.y + a * se + s * ce
+        c = grid.cell((x, y))
+        return grid.inside(c) and bool(grid.occupied[c[1] * grid.width + c[0]])
+
+    aheads = [0.1 + k * step for k in range(int(1.2 / step) + 1)]
+    n_bins = int((cfg.corner_probe_far_m - cfg.corner_probe_near_m) / step) + 1
+    frac, hit_aheads = {}, {}
+    for sign in (1, -1):
+        hits, ah = 0, []
+        for k in range(n_bins):
+            s = sign * (cfg.corner_probe_near_m + k * step)
+            first = next((a for a in aheads if occ(a, s)), None)
+            if first is not None:
+                hits += 1
+                ah.append(first)
+        frac[sign] = hits / n_bins
+        hit_aheads[sign] = sorted(ah)
+    for arena_side in (1, -1):
+        corner = -arena_side
+        if frac[arena_side] >= cfg.corner_wall_min_frac and frac[corner] <= cfg.corner_open_max_frac:
+            wall_a = hit_aheads[arena_side][len(hit_aheads[arena_side]) // 2]  # entry wall line (median)
+            side_aheads = [wall_a + 0.3 + k * step for k in range(int(1.0 / step) + 1)]
+            d = 0.2
+            while d <= cfg.corner_edge_max_m + 1e-9:
+                if sum(occ(a, corner * d) for a in side_aheads) >= 0.5 * len(side_aheads):
+                    return corner, round(d, 3)
+                d += step
+            return None
+    return None
 
 
 # --------------------------------------------------------------------------- grid
@@ -614,6 +705,7 @@ class Explorer:
     goal: Optional[Point] = None
     frontier_count: int = 0
     reached: List[Point] = field(default_factory=list)
+    failed_at: List[Point] = field(default_factory=list)  # goals given up on (follower stuck)
 
     def record_pose(self, x: float, y: float) -> None:
         record_visit(self.visited, x, y, self.cfg.visit_cell_m)
@@ -627,8 +719,20 @@ class Explorer:
 
     def fail(self, goal: Point) -> None:
         record_failure(self.blacklist, goal[0], goal[1])
+        self.failed_at.append(goal)
         if self.goal == goal:
             self.goal = None
+
+    def _given_up(self, x: float, y: float) -> bool:
+        """The drone got stuck going for a frontier here failed_area_max times
+        (the blacklist alone keys on the frontier's exact centre, which moves
+        a little with every map, so a stuck frontier never collected its
+        max_failures)."""
+        c = self.cfg
+        if c.failed_area_max <= 0:
+            return False
+        near = sum(1 for fx, fy in self.failed_at if math.hypot(x - fx, y - fy) < c.failed_area_radius_m)
+        return near >= c.failed_area_max
 
     def choose(self, grid_dict: dict, pose: Point, entry: EntryPose, grid: Optional[PlanningGrid] = None) -> Optional[Choice]:
         """Best reachable frontier and the path to it, or None (= nothing
@@ -641,6 +745,7 @@ class Explorer:
             f for f in frontiers
             if in_bounds(entry, f.x, f.y, c)
             and not any(math.hypot(f.x - rx, f.y - ry) < c.reached_radius_m for rx, ry in self.reached)
+            and not self._given_up(f.x, f.y)
         ]
         self.frontier_count = len(frontiers)
         scored = score_candidates(
@@ -654,21 +759,25 @@ class Explorer:
         scored = near + [t for t in scored if t not in near]
         reachable = grid.reachable_from(pose, c.snap_radius_m)
         kept = self._keep_goal(grid, reachable, frontiers, pose)
-        tried = 0
+        tried = unreachable = 0
         seen = set()
         for target in scored:
             key = (round(target.x, 2), round(target.y, 2))
             if key in seen:
                 continue
             seen.add(key)
-            if tried >= c.max_goal_attempts:
+            if tried >= c.max_goal_attempts or unreachable >= c.max_unreachable_checks:
                 break
-            tried += 1
             goal = (target.x, target.y)
             approach = _nearest_reachable(grid, reachable, goal, c.approach_radius_m)
             if approach is None:
+                # no reachable cell can see it (e.g. the hall beyond the
+                # arena's outer wall): cheap to rule out, so it does not use
+                # up one of the max_goal_attempts path plans
+                unreachable += 1
                 record_failure(self.blacklist, goal[0], goal[1])
                 continue
+            tried += 1
             if math.hypot(approach[0] - pose[0], approach[1] - pose[1]) < c.min_goal_distance_m:
                 # already as close as the map allows: looked at from here
                 self.reached.append(goal)

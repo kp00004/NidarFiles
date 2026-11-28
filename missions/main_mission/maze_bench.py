@@ -4,7 +4,7 @@ Flies the REAL main_mission_logic.MainMission (frontier or grid explore mode)
 through random AirMouse arenas from sim/tools/gen_maze.py (and the Annexure 5
 reference arena as a baseline) in the 2D closed-loop sim (sim2d.Sim2D), with:
   - the real drone's flight config (mission.py CONFIG: 0.3 m/s cruise,
-    hard 0.30 / soft 0.60 m clearance, dynamic turn-back inside a 25 min
+    hard 0.30 / soft 0.60 m clearance, dynamic turn-back inside a 15 min
     flight limit, 23 m geofence);
   - a 2D LiDAR mapped to 12 m (RPLIDAR A2 / Cartographer max_range) and the
     live scan (closest return per 5 deg sector, < 0.3 m ignored) that drives
@@ -58,7 +58,8 @@ DRONE_RADIUS_M = 0.34  # AirMouse 450 mm frame + 9 in props + guards
 REAL_CONFIG = MainConfig(
     takeoff_altitude_m=1.0,
     cruise_speed_mps=0.3,
-    flight_limit_s=1500.0,  # dynamic turn-back (feature/main-mission 0c9f99c, 89e8bd0)
+    flight_limit_s=900.0,  # be home by 15 min (feature/main-mission 7e193a0, battery ~20 min)
+    turnback_margin_s=90.0,
     return_speed_mps=0.12,
     geofence_m=23.0,  # mission.py CONFIG (20.0 before 2026-11-28)
     explore=ExploreConfig(hard_clearance_m=0.30, soft_clearance_m=0.60),
@@ -273,11 +274,17 @@ def fast_planning_grid_init(self, grid: dict, cfg: ExploreConfig, entry=None, wa
         side = -(xs - entry.x) * se + (ys - entry.y) * ce
         out = (a < -cfg.behind_start_m) | ((a < cfg.entry_funnel_depth_m) & (np.abs(side) > cfg.entry_funnel_halfwidth_m)) \
             | (np.hypot(xs - entry.x, ys - entry.y) > cfg.max_range_m)
+        corner = getattr(entry, "corner_side", 0)
+        if corner:
+            lim = entry.corner_edge_m + cfg.corner_block_margin_m
+            out |= (a < cfg.corner_block_depth_m) & (corner * side > lim)
         # numpy and math may round the last bit differently: decide cells right
         # at a limit with the original in_bounds
         edge = (np.abs(a + cfg.behind_start_m) < 1e-6) | (np.abs(a - cfg.entry_funnel_depth_m) < 1e-6) \
             | (np.abs(np.abs(side) - cfg.entry_funnel_halfwidth_m) < 1e-6) \
             | (np.abs(np.hypot(xs - entry.x, ys - entry.y) - cfg.max_range_m) < 1e-6)
+        if corner:
+            edge |= (np.abs(a - cfg.corner_block_depth_m) < 1e-6) | (np.abs(corner * side - lim) < 1e-6)
         for i in np.nonzero(edge & ~blk)[0]:
             out[i] = not in_bounds(entry, float(xs[i]), float(ys[i]), cfg)
         blk = blk | out
@@ -374,6 +381,15 @@ def run_one(maze: dict, mode: str, run_seed: int, config: Optional[MainConfig] =
     del land_line
     takeoff_t = next((float(line.split("s", 1)[0]) for line in log if "taking off" in line), 0.0)
     dist = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(track, track[1:]))
+    # left the arena: how far the drone's centre got outside the arena box
+    # (the launch area south of the entry gap, within 1 m of the start, is
+    # where it starts and lands -- not "outside")
+    ax0, ay0, ax1, ay1 = arena
+    out_m = 0.0
+    for x, y in track:
+        if math.hypot(x - sim.start[0], y - sim.start[1]) < 1.0:
+            continue
+        out_m = max(out_m, ax0 - x, x - ax1, ay0 - y, y - ay1)
     returned = res.state == COMPLETE and res.landing_error_m is not None and res.landing_error_m < 0.5
     out = {
         "maze": maze["seed"], "size": f"{cols}x{rows}", "algo": maze.get("algo"), "mode": mode,
@@ -389,6 +405,7 @@ def run_one(maze: dict, mode: str, run_seed: int, config: Optional[MainConfig] =
         "unseen_rooms": sorted(set(maze["rooms"]) - set(rooms_seen)),
         "stuck": stuck, "pingpong": pingpong, "goals": len(goals),
         "min_clear_m": round(res.min_clearance_m, 3), "contact": res.min_clearance_m < DRONE_RADIUS_M,
+        "outside_m": round(max(0.0, out_m), 2), "left_arena": out_m > 0.3,
         "dist_m": round(dist, 1), "flow_scale": round(flow_scale, 3), "wall_s": round(wall_s, 1),
         "unseen_cells": sorted(list(c) for c in reach - seen_cells),
         "log_tail": log[-6:],
@@ -415,8 +432,13 @@ def _job(args):
 
 CONFIGS = {
     "real": lambda: REAL_CONFIG,
-    # the rulebook's full 30 min instead of the 25 min kept until the battery is measured
-    "real30": lambda: dataclasses.replace(REAL_CONFIG, flight_limit_s=1800.0),
+    # the rulebook's full 30 min instead of the 15 min plan (battery ~20 min)
+    "real30": lambda: dataclasses.replace(REAL_CONFIG, flight_limit_s=1800.0, turnback_margin_s=150.0),
+    # the turn-back estimate matched to how fast THIS bench flies home (~0.25 m/s
+    # at 0.3 cruise, 2026-11-29 sweep; Gazebo measured ~0.36 x cruise, hence
+    # the real 0.12): what coverage the 15 min would give once the real return
+    # speed is measured and the estimate is right
+    "cal": lambda: dataclasses.replace(REAL_CONFIG, return_speed_mps=0.25),
     # before the geofence fix
     "geofence20": lambda: dataclasses.replace(REAL_CONFIG, geofence_m=20.0),
 }
@@ -434,14 +456,19 @@ def sweep_jobs(n_seeds: int, modes=("frontier", "grid"), cfg_name: str = "real",
     return jobs
 
 
-# Pass/fail (kp, 2026-11-28): getting home matters most, then coverage; the
-# 15 min bonus does not. PASS = seen >= 80 % AND back and landed at the entry
-# AND flight <= 30 min.
+# Pass/fail (kp's team, 2026-11-28 final): battery ~20 min, so the whole
+# mission must be done in ~15 min; getting home matters most, then coverage.
+# PASS = seen >= 80 % AND back and landed at the entry AND flight <= 15 min.
 PASS_SEEN_PCT = 80.0
+PASS_FLIGHT_S = 900.0
+
+
+def home_in_time(r: dict) -> bool:
+    return bool(r.get("returned")) and r.get("flight_s", 1e9) <= PASS_FLIGHT_S
 
 
 def passed(r: dict) -> bool:
-    return bool(r.get("returned")) and r.get("flight_s", 1e9) <= 1800 and r.get("seen_pct", 0) >= PASS_SEEN_PCT
+    return home_in_time(r) and r.get("seen_pct", 0) >= PASS_SEEN_PCT
 
 
 def summarize(results: List[dict], label: str = "") -> str:
@@ -461,20 +488,20 @@ def summarize(results: List[dict], label: str = "") -> str:
             pct = lambda f: 100.0 * sum(1 for r in ok if f(r)) / n  # noqa: E731
             lines.append(
                 f"| {label} | {mode} | {name} ({n}) | **{pct(passed):.0f}%** "
-                f"| {pct(lambda r: r['returned'] and r['flight_s'] <= 1800):.0f}% "
+                f"| {pct(home_in_time):.0f}% | {pct(lambda r: r['returned']):.0f}% "
                 f"| {avg('seen_pct'):.1f} | {pct(lambda r: r['seen_pct'] >= PASS_SEEN_PCT):.0f}% | {avg('visited_pct'):.1f} "
                 f"| {sum(r['rooms_seen'] for r in ok) / n:.2f}/6 | {pct(lambda r: r['rooms_seen'] == r['rooms']):.0f}% "
                 f"| {avg('flight_s') / 60:.1f} / {max(r['flight_s'] for r in ok) / 60:.1f} "
                 f"| {pct(lambda r: (r['return_reason'] or '').startswith('no reachable')):.0f}% "
                 f"| {avg('stuck'):.1f} | {avg('pingpong'):.1f} | {min(r['min_clear_m'] for r in ok):.2f} "
-                f"| {pct(lambda r: r['contact']):.0f}% | {len(rs) - n} |")
+                f"| {pct(lambda r: r['contact']):.0f}% | {pct(lambda r: r.get('left_arena', False)):.0f}% | {len(rs) - n} |")
     return "\n".join(lines)
 
 
-TABLE_HEAD = ("| Run | Mode | Arenas | PASS | Home + landed < 30 min | Seen % | Seen >= 80% | Visited % | Rooms seen "
+TABLE_HEAD = ("| Run | Mode | Arenas | PASS | Home + landed <= 15 min | Home + landed (any time) | Seen % | Seen >= 80% | Visited % | Rooms seen "
               "| All 6 rooms seen | Flight min avg / max | Ended 'map complete' | Stuck/run | Ping-pong/run "
-              "| Min wall m | Contact <0.34 | Errors |\n"
-              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+              "| Min wall m | Contact <0.34 | Left arena | Errors |\n"
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 
 
 def main() -> None:

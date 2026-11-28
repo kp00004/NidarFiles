@@ -34,6 +34,7 @@ Safety rules (on top of hover's, which are kept as-is):
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections import deque
 from dataclasses import dataclass, field
@@ -49,6 +50,7 @@ from explore_logic import (
     PathFollower,
     PlanningGrid,
     WallMemory,
+    detect_entry_corner,
     path_length,
     plan_path,
     scan_slide,
@@ -831,6 +833,13 @@ class MainMission:
         if self._grid is None or self._grid_source is not map_grid:
             self._grid = PlanningGrid(map_grid, self.config.explore, self._entry, self._wall_memory)
             self._grid_source = map_grid
+            if self._entry is not None and not self._entry.corner_side and self.state == EXPLORING:
+                corner = detect_entry_corner(self._grid, self._entry, self.config.explore)
+                if corner is not None:
+                    # the arena's corner side: the hall outside its side wall is out of bounds
+                    self._entry = dataclasses.replace(self._entry, corner_side=corner[0], corner_edge_m=corner[1])
+                    self._grid = PlanningGrid(map_grid, self.config.explore, self._entry, self._wall_memory)
+                    self._raw_grid = None
         return self._grid
 
     # -- internals: frames --------------------------------------------------------
