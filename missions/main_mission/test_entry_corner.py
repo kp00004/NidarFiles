@@ -129,3 +129,41 @@ def test_frontier_given_up_after_repeated_stuck_nearby():
     off = Explorer(ExploreConfig(failed_area_max=0))
     off.fail((1.0, 1.0)); off.fail((1.0, 1.0))
     assert not off._given_up(1.0, 1.0)
+
+
+# a 1 m corridor (y 0..1) from x 0 to 2, then a 0.4 m slot (too narrow to
+# plan through) to x 3, unknown beyond: the frontier is in the slot's mouth
+_WIDE = "#" + "." * 20 + "#" * 39
+_SLOT = "#" + "." * 30 + "?" * 29
+END_CORRIDOR = grid_from_rows(["#" * 60] + [_WIDE] * 3 + [_SLOT] * 4 + [_WIDE] * 3 + ["#" * 60], origin=(-0.1, -0.1))
+
+
+def test_edge_of_reach_before_map_complete():
+    # approach_radius_m tiny: the normal choice can't find a cell near the frontier
+    cfg = ExploreConfig(hard_clearance_m=0.3, min_frontier_cells=3, approach_radius_m=0.05)
+    ex = Explorer(cfg)
+    choice = ex.choose(END_CORRIDOR, (0.5, 0.4), EntryPose(0.5, 0.4, 0.0))
+    assert choice is not None
+    assert choice.path[-1][0] > 1.2  # flies to the end of what it can reach, towards the frontier
+    ex.arrived(choice.goal)  # looked at from there: not again
+    again = ex.choose(END_CORRIDOR, choice.path[-1], EntryPose(0.5, 0.4, 0.0))
+    assert again is None or math.hypot(again.goal[0] - choice.goal[0], again.goal[1] - choice.goal[1]) > 0.5
+
+
+def test_edge_of_reach_off():
+    cfg = ExploreConfig(hard_clearance_m=0.3, min_frontier_cells=3, approach_radius_m=0.05, edge_reach_radius_m=0.0)
+    assert Explorer(cfg).choose(END_CORRIDOR, (0.5, 0.4), EntryPose(0.5, 0.4, 0.0)) is None
+
+
+def test_out_and_back_is_not_stuck_but_hovering_is():
+    from explore_logic import FollowConfig, PathFollower
+    f = PathFollower(FollowConfig(stuck_window_s=10.0, stuck_min_move_m=0.4))
+    f.set_path([(0.0, 0.0), (5.0, 0.0)], 0.0)
+    cmd = None
+    for t in range(13):  # 1.2 m out and back (a dead end / a new goal behind it)
+        x = 0.2 * t if t <= 6 else 0.2 * (12 - t)
+        cmd = f.step(float(t), (x, 0.0), 0.0, [])
+    assert not cmd.stuck
+    for t in range(13, 26):  # then hovering on the spot
+        cmd = f.step(float(t), (0.05 * (t % 2), 0.0), 0.0, [])
+    assert cmd.stuck

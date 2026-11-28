@@ -153,6 +153,10 @@ class ExploreConfig:
     # on the exact centre) never reached max_failures. 0 = off.
     failed_area_radius_m: float = 1.2
     failed_area_max: int = 2
+    # Explorer._edge_of_reach: with no frontier reachable the normal way, fly
+    # to the reachable cell nearest a frontier up to this far from it (once
+    # per frontier) before calling the map complete. 0 = off.
+    edge_reach_radius_m: float = 4.0
     # Wall memory: a planning cell that was once a confident wall (/map value
     # >= wall_memory_at) stays a wall for planning, clearance and repulsion
     # until the map shows ALL of it clearly free (< wall_forget_below).
@@ -791,7 +795,40 @@ class Explorer:
             return self._commit(Choice(goal=goal, path=path, frontier_count=len(frontiers)))
         if kept is not None:
             return self._commit(kept)
+        edge = self._edge_of_reach(grid, reachable, frontiers, pose, entry)
+        if edge is not None:
+            return self._commit(edge)
         self.goal = None
+        return None
+
+    def _edge_of_reach(self, grid: PlanningGrid, reachable: Dict[Cell, None], frontiers, pose: Point,
+                       entry: EntryPose) -> Optional[Choice]:
+        """Last resort before 'nothing reachable': a frontier the map shows but
+        no reachable cell within approach_radius_m can see (a bend seen only
+        at a grazing angle is still unknown/too narrow on the map) -- fly to
+        the reachable cell closest to it, within edge_reach_radius_m, so the
+        LiDAR gets a proper look. Each frontier once (it is marked reached on
+        arrival). maze_bench 2026-11-29, random arena 65: 'map complete' at
+        41 s with 7 % seen, the rest of the maze behind such a bend."""
+        c = self.cfg
+        if c.edge_reach_radius_m <= 0 or not reachable:
+            return None
+        cells = [grid.center(k) for k in reachable]
+        options = []
+        for f in frontiers:
+            if any(math.hypot(f.x - rx, f.y - ry) < c.reached_radius_m for rx, ry in self.reached):
+                continue
+            if entry.corner_side and entry.corner_side * entry.side(f.x, f.y) > entry.corner_edge_m + 0.5:
+                continue  # the hall beyond the arena's corner side wall
+            q = min(cells, key=lambda p: (p[0] - f.x) ** 2 + (p[1] - f.y) ** 2)
+            d = math.hypot(q[0] - f.x, q[1] - f.y)
+            if d <= c.edge_reach_radius_m and math.hypot(q[0] - pose[0], q[1] - pose[1]) >= c.min_goal_distance_m:
+                options.append((d, (f.x, f.y), q))
+        for _, goal, q in sorted(options)[:c.max_goal_attempts]:
+            path = plan_path(grid, pose, q, c.snap_radius_m)
+            if path is not None and len(path) >= 2:
+                return Choice(goal=goal, path=path, frontier_count=len(frontiers))
+            self.reached.append(goal)  # can't get there either: don't try it again
         return None
 
     def _commit(self, choice: Choice) -> Choice:
@@ -1009,14 +1046,20 @@ class PathFollower:
             turn = wrap(want - self._yaw)
             self._yaw = wrap(self._yaw + max(-step, min(step, turn)))
         self._yaw_at = now
-        # stuck: moved less than stuck_min_move_m over the last stuck_window_s
+        # stuck: stayed within stuck_min_move_m of where it was stuck_window_s
+        # ago for the whole window. (Was: only where it ENDS UP -- a drone
+        # that flew 1 m into a dead end and back, or turned round for a new
+        # goal, was called stuck and its goal given up: maze_bench 2026-11-29,
+        # random arena 22, two inside frontiers dropped that way -> 'map
+        # complete' at 18 % seen.)
         self._progress.append((now, pose))
         while self._progress and now - self._progress[0][0] > c.stuck_window_s:
             self._progress.popleft()
         oldest_t, oldest_p = self._progress[0]
         stuck = (
             now - oldest_t >= c.stuck_window_s * 0.95
-            and math.hypot(pose[0] - oldest_p[0], pose[1] - oldest_p[1]) < c.stuck_min_move_m
+            and all(math.hypot(p[0] - oldest_p[0], p[1] - oldest_p[1]) < c.stuck_min_move_m
+                    for _, p in self._progress)
         )
         return FollowCommand(target, self._yaw, False, stuck, remaining)
 
