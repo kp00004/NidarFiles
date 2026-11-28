@@ -443,3 +443,16 @@ class TestGridThenFrontier:
         from explore_logic import GridThenFrontierExplorer
         ex = GridThenFrontierExplorer(ExploreConfig(hard_clearance_m=0.3, explore_mode="grid"))
         assert ex.choose(CORRIDOR, (0.5, 0.6), EntryPose(0.5, 0.6, 0.0)) is None
+
+
+class TestPauses:
+    def test_corner_pause_only_when_pauses_are_on(self):
+        cfg = FollowConfig(corner_dwell_s=0.7, goal_dwell_s=0.7)
+        path = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]
+        f = PathFollower(cfg)
+        f.set_path(path, 0.0)
+        assert f.step(0.0, (1.0, 0.05), 0.0, []).target is None or f._dwell_until is not None
+        home = PathFollower(cfg)
+        home.set_path(path, 0.0, pauses=False)
+        cmd = home.step(0.0, (1.0, 0.05), 0.0, [])
+        assert home._dwell_until is None and cmd.target[1] > 0.1  # carries on round the corner

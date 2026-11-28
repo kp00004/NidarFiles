@@ -170,7 +170,11 @@ class FollowConfig:
     # 0.30 m of the line of travel; 0.39 m from a side wall with a short,
     # slightly angled carrot that froze the drone in the corridor for good
     # (Gazebo annex5 grid run 162248: return stall at (14, 5)).
-    scan_stop_m: float = 0.45
+    # 0.40, not 0.45 (2026-11-29): a 1 m corridor leaves ~0.46 m each side,
+    # so 0.45 cut the step at every centimetre off-centre and the average
+    # speed fell from 0.37 to 0.21 m/s (annex5 runs 160131 vs 165033); 0.40
+    # still keeps the 0.34 m prop radius plus 6 cm.
+    scan_stop_m: float = 0.40
     # Line of sight: the drone flies STRAIGHT at its setpoint, so the setpoint
     # must be reachable in a straight line that keeps this clearance (wall-cell
     # centre distance, like ExploreConfig.hard_clearance_m). Otherwise the
@@ -710,6 +714,7 @@ class PathFollower:
         self.cfg = cfg
         self.path: List[Point] = []
         self._index = 0
+        self._pauses = True
         self._yaw: Optional[float] = None
         self._yaw_at: Optional[float] = None
         self._progress: deque = deque()
@@ -718,13 +723,15 @@ class PathFollower:
         self._dwell_until: Optional[float] = None
         self._dwell_point: Optional[Point] = None
 
-    def set_path(self, path: Sequence[Point], now: float, dwell_at: Optional[Sequence[Point]] = None) -> None:
+    def set_path(self, path: Sequence[Point], now: float, dwell_at: Optional[Sequence[Point]] = None,
+                 pauses: bool = True) -> None:
         """New or replanned path. The stuck window is NOT reset here: a
         replan every few seconds must not hide that the drone isn't moving
         (only clear() resets it). `dwell_at`: extra points to pause at."""
         self.path = list(path)
         self._index = 0
         self._dwell_at = list(dwell_at or [])
+        self._pauses = pauses  # False: no scan pauses (the way home: nothing left to look at)
         if not self._progress:
             self._progress.append((now, self.path[0]))
 
@@ -810,11 +817,11 @@ class PathFollower:
             + path_length(self.path[self._index + 1:])
         )
         if to_end <= c.goal_tolerance_m:
-            if self._dwell(now, end, c.goal_dwell_s):
+            if self._pauses and self._dwell(now, end, c.goal_dwell_s):
                 return self._hold(now, pose)
             return FollowCommand(end, self._yaw, True, False, 0.0)
         # pauses at sharp corners / given points the drone has just reached
-        if c.corner_dwell_s > 0:
+        if c.corner_dwell_s > 0 and self._pauses:
             for v in self._dwell_at + _sharp_corners(self.path, c):
                 if math.hypot(v[0] - pose[0], v[1] - pose[1]) <= c.dwell_reach_m and self._dwell(now, v, c.corner_dwell_s):
                     return self._hold(now, pose)

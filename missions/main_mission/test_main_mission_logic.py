@@ -350,14 +350,14 @@ def test_scan_stop_shortens_a_step_into_a_wall():
     # wall straight ahead (+x in the LiDAR frame) at 0.7 m, side walls 0.46 m
     seen = Perception(scan_points=((0.7, 0.0), (0.7, 0.1), (0.0, 0.46), (0.3, -0.46)), scan_age_s=0.1)
     tx, ty = m._scan_stop(seen, 0.0, 0.0, 0.0, (0.6, 0.0))
-    assert abs(tx - 0.25) < 1e-9 and ty == 0.0
+    assert abs(tx - (0.7 - m.config.follow.scan_stop_m)) < 1e-9 and ty == 0.0
     # no step: nothing to cut
     assert m._scan_stop(seen, 0.0, 0.0, 0.0, (0.0, -0.0)) == (0.0, -0.0)
     t = m._scan_stop(Perception(scan_points=((0.0, 0.46),), scan_age_s=0.1), 0.0, 0.0, 0.0, (0.6, 0.0))
     assert t == (0.6, 0.0)
     # rotated: drone facing +y, wall 0.7 m ahead of the LiDAR = map +y
     t = m._scan_stop(seen, 1.0, 1.0, math.pi / 2, (1.0, 1.6))
-    assert abs(t[1] - 1.25) < 1e-9
+    assert abs(t[1] - (1.7 - m.config.follow.scan_stop_m)) < 1e-9
     # stale scan: no change
     assert m._scan_stop(Perception(scan_points=((0.7, 0.0),), scan_age_s=3.0), 0, 0, 0, (0.6, 0.0)) == (0.6, 0.0)
 
