@@ -613,7 +613,7 @@ class MainMission:
                     if not self._follower.path:
                         return self._land(now, "no path back to the entry -- landing where it is", FAILED)
                 else:
-                    self._follower.set_path(path, now)
+                    self._follower.set_path(path, now, pauses=False)
 
         if self.state == RETURNING:
             if math.hypot(x - entry.x, y - entry.y) <= c.entry_tolerance_m:
@@ -725,7 +725,7 @@ class MainMission:
             self._last_plan = -math.inf
             return
         self._return_avoid, self._return_raw, path = chosen
-        self._follower.set_path(path, now)
+        self._follower.set_path(path, now, pauses=False)
         how = "around it" if self._return_avoid else "on the map without remembered walls"
         self.detail = (f"return blocked{where} -- another route {how}, {path_length(path):.1f} m "
                        f"({self._return_reroutes}/{c.return_max_reroutes})")
