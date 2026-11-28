@@ -71,14 +71,16 @@ CONFIG = MainConfig(
     takeoff_altitude_m=1.0,
     cruise_speed_mps=0.3,
     # Dynamic turn-back (main_mission_logic.MainConfig: flight_limit_s ...):
-    # explore while time_left - 150 s > 1.5 x (A* path home / 0.12 m/s + 30 s).
-    # FLAG for kp: flight_limit_s = 1500 (25 min, not the rulebook's 30) until
-    # a full pack has been hovered on the bench/tether -- it must stay below
-    # the measured endurance minus a reserve (assumption: 4S ~5 Ah, > 25 min
-    # at AirMouse's weight -- UNVERIFIED). return_speed_mps 0.12 = ~0.4 x the
-    # 0.3 m/s cruise (the sim's return averaged 0.36 x cruise). The 14.5 V
-    # low-battery return and 14.0 V landing stay hard failsafes on top.
-    flight_limit_s=1500.0,
+    # be home by 15 min -- explore while time_left - 90 s > 1.5 x (A* path
+    # home / 0.12 m/s + 30 s), time_left = 900 s - time since START. Past 15
+    # min it only warns and keeps flying to the entry (never lands in place
+    # for time). FLAG for kp: team estimate ~20 min battery (kp 2026-11-28),
+    # so 15 min leaves ~5 min reserve -- confirm by hovering a full pack.
+    # return_speed_mps 0.12 = ~0.4 x the 0.3 m/s cruise (the sim's return
+    # averaged 0.36 x cruise). The 14.5 V low-battery return and 14.0 V
+    # landing stay hard failsafes on top (critical battery DOES land in place).
+    flight_limit_s=900.0,
+    turnback_margin_s=90.0,
     return_speed_mps=0.12,
     # Rulebook arena <= 15 x 15 m with the entry at a corner: its far corner
     # is ~21.2 m from the launch spot (more with the launch box outside the
@@ -110,14 +112,16 @@ CONFIG = MainConfig(
 CONFIG_SIM = MainConfig(
     takeoff_altitude_m=1.0,
     cruise_speed_mps=0.5,
-    # Use the rulebook's 30 min to map as much as possible but ALWAYS get
-    # home (kp 2026-11-28): no fixed explore budget, dynamic turn-back --
-    # explore while time_left - 150 s > 1.5 x (A* path home / 0.2 m/s + 30 s);
-    # the expected return time scales with that estimate and never passes 30 min
-    # minus 60 s (a warning only). 0.2 m/s: annex5 run 152646 flew home 43 m in 240 s = 0.18 m/s at 0.5 m/s cruise: corners, the scan
-    # guard and pauses (Gazebo annex5 returns). SITL's battery does not drain
-    # (no SIM_BATT_CAP_AH), so time is the only limit in the sim.
-    flight_limit_s=1800.0,
+    # Whole mission (explore + home + land) inside ~15 min, getting home is
+    # the main goal (kp's team 2026-11-28: battery ~20 min): no fixed explore
+    # budget, dynamic turn-back -- explore while time_left - 90 s > 1.5 x
+    # (A* path home / 0.2 m/s + 30 s), time_left = 900 s - time since START.
+    # Past 15 min it only warns and keeps flying to the entry. 0.2 m/s:
+    # annex5 run 152646 flew home 43 m in 240 s = 0.18 m/s at 0.5 m/s cruise
+    # (corners, the scan guard, pauses). SITL's battery does not drain (no
+    # SIM_BATT_CAP_AH), so time is the only limit in the sim.
+    flight_limit_s=900.0,
+    turnback_margin_s=90.0,
     return_speed_mps=0.2,
     geofence_m=25.0,  # Annexure 5 maze: its far corner is ~21.2 m from the entry
     min_battery_voltage_v=14.7,  # SITL battery is set to 4S in sim/params/nidar_sitl.parm
