@@ -250,55 +250,103 @@ def _edge_state(m: OccupancyMap, al: Alignment, along_u: bool, fixed: float, sta
     return UNKNOWN
 
 
-def _known_bounds(m: OccupancyMap, al: Alignment) -> Optional[Tuple[int, int, int, int]]:
-    """Grid-line index range (u0, u1, v0, v1) of cells holding any known map cell."""
+def _cell_evidence(m: OccupancyMap, al: Alignment) -> dict:
+    """{(u, v) grid-line index: number of map cells that are clearly free
+    (<= FREE_MAX) or clearly wall (>= OCCUPIED_MIN) inside that 1 m cell}.
+
+    Only a cell's interior counts (more than EDGE_BAND_M from its grid
+    lines): a wall pixel spilling over the line says nothing about the cell
+    behind it, whose edges are read from the band anyway. Cartographer's
+    undecided values (46-54) don't count either: with a turned map frame they
+    fill a wedge outside the arena (2026-11-28 sim: 10 rows behind the start
+    line), which used to pull the whole window off the maze."""
     res = m.resolution
-    lo_u = lo_v = math.inf
-    hi_u = hi_v = -math.inf
+    band = EDGE_BAND_M
+    ev: dict = {}
     for r in range(m.height):
         base = r * m.width
         y = m.origin_y + (r + 0.5) * res
         for c in range(m.width):
-            if m.data[base + c] < 0:
+            val = m.data[base + c]
+            if val < 0 or FREE_MAX < val < OCCUPIED_MIN:
                 continue
             u, v = al.to_arena(m.origin_x + (c + 0.5) * res, y)
-            lo_u, hi_u = min(lo_u, u), max(hi_u, u)
-            lo_v, hi_v = min(lo_v, v), max(hi_v, v)
-    if lo_u is math.inf:
-        return None
+            fu, fv = u - al.offset_u, v - al.offset_v
+            ku, kv = math.floor(fu), math.floor(fv)
+            du, dv = fu - ku, fv - kv
+            if du <= band or du >= 1.0 - band or dv <= band or dv >= 1.0 - band:
+                continue
+            key = (ku, kv)
+            ev[key] = ev.get(key, 0) + 1
+    return ev
+
+
+def _window(ev: dict, eu: int, ev_: int) -> Tuple[int, int, int, int]:
+    """Grid-line index range (u0, u1, v0, v1) of the grid: every cell with
+    evidence, plus the entry cell. If that is more than MAX_CELLS on an axis
+    (stray LiDAR rays out of the entry, a corridor outside the arena, ...),
+    the MAX_CELLS x MAX_CELLS window that still holds the entry cell and holds
+    the most evidence, trimmed to the cells with evidence in it. No direction
+    is assumed: the arena can lie on any side of the entry, in any map-frame
+    rotation."""
+    # only cells a window holding the entry can reach
+    n = MAX_CELLS
+    cells = {k: w for k, w in ev.items() if abs(k[0] - eu) < n and abs(k[1] - ev_) < n}
+    us = [k[0] for k in cells] + [eu]
+    vs = [k[1] for k in cells] + [ev_]
+    u0, u1, v0, v1 = min(us), max(us), min(vs), max(vs)
+    if u1 - u0 + 1 <= n and v1 - v0 + 1 <= n:
+        return u0, u1, v0, v1
+
+    def span(lo, hi, e):  # window starts that keep e inside and fit [lo, hi]
+        if hi - lo + 1 <= n:
+            return [lo]
+        return list(range(max(lo, e - n + 1), min(e, hi - n + 1) + 1))
+
+    # summed-area table over [u0, u1] x [v0, v1]: mass of any window in O(1)
+    nu, nv = u1 - u0 + 1, v1 - v0 + 1
+    sat = [[0] * (nv + 1) for _ in range(nu + 1)]
+    for (cu, cv), w in cells.items():
+        sat[cu - u0 + 1][cv - v0 + 1] += w
+    for i in range(1, nu + 1):
+        for j in range(1, nv + 1):
+            sat[i][j] += sat[i - 1][j] + sat[i][j - 1] - sat[i - 1][j - 1]
+
+    def mass(a, b):
+        i0, j0 = a - u0, b - v0
+        i1, j1 = min(i0 + n, nu), min(j0 + n, nv)
+        return sat[i1][j1] - sat[i0][j1] - sat[i1][j0] + sat[i0][j0]
+
+    best = None
+    for a in span(u0, u1, eu):
+        for b in span(v0, v1, ev_):
+            w = mass(a, b)
+            if best is None or w > best[0]:  # ties keep the first start (deterministic)
+                best = (w, a, b)
+    _, a, b = best
+    inside = [k for k in cells if a <= k[0] < a + n and b <= k[1] < b + n] + [(eu, ev_)]
     return (
-        math.floor(lo_u - al.offset_u),
-        math.floor(hi_u - al.offset_u),
-        math.floor(lo_v - al.offset_v),
-        math.floor(hi_v - al.offset_v),
+        min(k[0] for k in inside),
+        max(k[0] for k in inside),
+        min(k[1] for k in inside),
+        max(k[1] for k in inside),
     )
 
 
 def build_grid(
     m: OccupancyMap, al: Alignment, start_x: float = 0.0, start_y: float = 0.0
 ) -> Optional[ArenaGrid]:
-    """Edge states for every cell touching the known map. start_x/y: where the
-    drone took off in the map frame (Cartographer's origin by default); its
-    cell is (0, 0). Clipped to MAX_CELLS per axis around the entry cell."""
-    bounds = _known_bounds(m, al)
-    if bounds is None:
+    """Edge states for every cell the map has seen (free space or wall inside
+    it). start_x/y: where the drone took off in the map frame (Cartographer's
+    origin by default); its cell is (0, 0) and is always in the grid. At most
+    MAX_CELLS per axis (see _window)."""
+    evidence = _cell_evidence(m, al)
+    if not evidence:
         return None
     su, sv = al.to_arena(start_x, start_y)
     eu = math.floor(su - al.offset_u)
     ev = math.floor(sv - al.offset_v)
-    u0, u1, v0, v1 = bounds
-    u0, u1 = max(u0, eu - MAX_CELLS + 1), min(u1, eu + MAX_CELLS - 1)
-    v0, v1 = max(v0, ev - MAX_CELLS + 1), min(v1, ev + MAX_CELLS - 1)
-    if u1 - u0 + 1 > MAX_CELLS:  # keep the side nearer the entry
-        if eu - u0 < u1 - eu:
-            u1 = u0 + MAX_CELLS - 1
-        else:
-            u0 = u1 - MAX_CELLS + 1
-    if v1 - v0 + 1 > MAX_CELLS:
-        if ev - v0 < v1 - ev:
-            v1 = v0 + MAX_CELLS - 1
-        else:
-            v0 = v1 - MAX_CELLS + 1
+    u0, u1, v0, v1 = _window(evidence, eu, ev)
     cols, rows = u1 - u0 + 1, v1 - v0 + 1
 
     v_edges = [
