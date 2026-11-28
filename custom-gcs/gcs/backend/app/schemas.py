@@ -512,6 +512,18 @@ class AltitudeResponse(BaseModel):
     range: list[list[float]] = []
 
 
+class TrackResponse(BaseModel):
+    """Map panel flown path: every SLAM position (map frame, metres, oldest
+    first, >= min_spacing_m apart) since the last mission START. run_key is
+    "start:<nonce>" of that START (None before any), the same id the frontend
+    derives from /api/radio/status, so the two agree on which run it is."""
+
+    available: bool = False
+    run_key: str | None = None
+    points: list[list[float]] = []
+    min_spacing_m: float | None = None
+
+
 class LidarResponse(BaseModel):
     """Live LiDAR scan reduced to sectors (radio: OBSTACLE_DISTANCE from the
     Jetson). Angles clockwise from the drone's nose; distances_cm[i] is the

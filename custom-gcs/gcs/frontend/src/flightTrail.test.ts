@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { appendTrail, loadTrail, missionRunKey, saveTrail, TRAIL_MIN_SPACING_M } from "./flightTrail";
-import type { RadioStatusResponse } from "./types";
+import { appendTrail, loadTrail, missionRunKey, saveTrail, trailFromTrack, TRAIL_MIN_SPACING_M } from "./flightTrail";
+import type { RadioStatusResponse, TrackResponse } from "./types";
 
 afterEach(() => {
   window.localStorage.clear();
@@ -89,5 +89,37 @@ describe("loadTrail / saveTrail", () => {
     expect(loadTrail()).toEqual({ runKey: null, points: [] });
     window.localStorage.setItem("nidar.gcs.flightTrail.v1", "{not json");
     expect(loadTrail()).toEqual({ runKey: null, points: [] });
+  });
+});
+
+describe("trailFromTrack", () => {
+  const track = (run_key: string | null, n: number, available = true): TrackResponse => ({
+    available,
+    run_key,
+    points: Array.from({ length: n }, (_, i) => [i * 0.5, 0] as [number, number]),
+    min_spacing_m: 0.1,
+  });
+  const local = (runKey: string | null, n: number) => ({
+    runKey,
+    points: Array.from({ length: n }, (_, i) => ({ x: i, y: 1 })),
+  });
+
+  it("takes the whole flight when the page opens mid-run", () => {
+    const t = trailFromTrack(track("start:7", 40), local("start:7", 3))!;
+    expect(t.runKey).toBe("start:7");
+    expect(t.points).toHaveLength(40);
+    expect(t.points[1]).toEqual({ x: 0.5, y: 0 });
+  });
+
+  it("takes a newer run's track over a stale local trail", () => {
+    expect(trailFromTrack(track("start:8", 2), local("start:7", 50))?.runKey).toBe("start:8");
+  });
+
+  it("keeps the local trail without a backend track, after a backend restart, or when longer", () => {
+    expect(trailFromTrack(track(null, 0, false), local("start:7", 5))).toBeNull();
+    expect(trailFromTrack(null, local(null, 0))).toBeNull();
+    expect(trailFromTrack(track(null, 3), local("start:7", 5))).toBeNull();
+    expect(trailFromTrack(track("start:7", 3), local("start:7", 5))).toBeNull();
+    expect(trailFromTrack(track(null, 3), local(null, 0))?.points).toHaveLength(3);
   });
 });

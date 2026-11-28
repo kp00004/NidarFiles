@@ -13,6 +13,7 @@ import type {
   LidarResponse,
   AltitudeResponse,
   MapResponse,
+  TrackResponse,
   Mission,
   MultiStepFlightTestStatusResponse,
   ParamResponse,
@@ -73,6 +74,11 @@ export function getComponents(): Promise<ComponentsResponse> {
 
 export function getMap(): Promise<MapResponse> {
   return getJson<MapResponse>("/api/map");
+}
+
+/** The whole flown path of this mission run, kept by the backend (read only). */
+export function getTrack(): Promise<TrackResponse> {
+  return getJson<TrackResponse>("/api/track");
 }
 
 export function getCoverage(): Promise<CoverageResponse> {
