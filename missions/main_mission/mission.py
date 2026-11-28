@@ -73,7 +73,8 @@ CONFIG = MainConfig(
     explore_budget_s=600.0,  # 10 min exploring, so return + land fit the 15 min bonus
     # PROPOSED (kp 2026-11-28: completing the mission inside the 30 min hard
     # limit matters more than the 15 min bonus): explore_budget_s=900 and
-    # return_timeout_s=420 -> worst case ~1 + 15 + 7 + ~1.5 land = 24.5 min.
+    # return_timeout_s=420 -> worst case ~1 + 15 + 7 + ~1.5 land = 24.5 min
+    # (or 12 min exploring like the sim: ~80 %+ coverage is enough).
     # NOT set yet: needs the real pack's endurance first (hover a full pack on
     # the bench/tether; assumption 4S ~5 Ah gives > 25 min at AirMouse's
     # weight -- unverified). low_battery_v still sends it home whatever the clock.
@@ -103,11 +104,14 @@ CONFIG = MainConfig(
 CONFIG_SIM = MainConfig(
     takeoff_altitude_m=1.0,
     cruise_speed_mps=0.5,
-    # Complete the mission inside the 30 min hard limit (the 15 min bonus is
-    # not the goal, kp 2026-11-28): 17 min exploring + up to 7 min home +
-    # ~1 min take-off and ~1.5 min landing = ~26.5 min worst case. SITL's
+    # Success = ~80 %+ of the maze seen AND home + landed at the entry, no
+    # contact, inside the 30 min hard limit (kp 2026-11-28: the 15 min bonus
+    # and full coverage are not the goal; getting home reliably is). Gazebo
+    # annex5 runs reach 85-90 % seen by ~10 min, and a longer flight means
+    # more SLAM drift on the way home, so: 12 min exploring + up to 7 min home
+    # + ~1 min take-off + ~1.5 min landing = ~21.5 min worst case. SITL's
     # battery does not drain (no SIM_BATT_CAP_AH), so time is the only limit.
-    explore_budget_s=1020.0,
+    explore_budget_s=720.0,
     return_timeout_s=420.0,
     geofence_m=25.0,  # Annexure 5 maze: its far corner is ~21.2 m from the entry
     min_battery_voltage_v=14.7,  # SITL battery is set to 4S in sim/params/nidar_sitl.parm
