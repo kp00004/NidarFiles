@@ -420,11 +420,17 @@ class TestReturnStall:
     def test_progress_is_not_a_stall(self):
         grid = pillar_room()
         m, t = _returning_from(grid, (3.4, 0.0), CFG)
-        assert not m._return_stalled(t, 6.0)
-        assert not m._return_stalled(t + 15, 5.0)
-        assert not m._return_stalled(t + 30, 4.4)  # 0.6 m better: progress
-        assert not m._return_stalled(t + 45, 4.3)
-        assert m._return_stalled(t + 50.5, 4.2)  # < 0.5 m in 20 s
+        # closing in at 0.05 m/s (one 3 s replan shows a way 4 m shorter), then circling
+        for k in range(200):
+            left = 20.0 - 0.05 * k - (4.0 if 100 <= k < 103 else 0.0)
+            assert not m._return_stalled(t + k, left), k
+        flat = 20.0 - 0.05 * 199
+        stalled_at = None
+        for k in range(200, 400):
+            if m._return_stalled(t + k, flat + 0.2 * math.sin(k)):
+                stalled_at = k
+                break
+        assert stalled_at is not None and 270 <= stalled_at <= 300  # ~90 s after the last metre of progress
 
     def test_no_way_home_at_all_still_lands_after_the_return_timeout(self):
         grid = pillar_room()

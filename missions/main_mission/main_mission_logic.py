@@ -80,16 +80,20 @@ class MainConfig:
     cruise_speed_mps: float = 0.4  # DO_CHANGE_SPEED after takeoff (GUIDED)
     explore_budget_s: float = 600.0  # then return, whatever is left (15 min bonus)
     return_timeout_s: float = 240.0
-    # A return that makes no progress (path left to the entry shrinks by less
-    # than return_progress_m in return_stall_s, or the follower reports stuck)
+    # A return that makes no progress -- the follower reports stuck (hardly
+    # moved in its stuck window), or the path left to the entry has not got
+    # return_progress_m shorter in return_stall_s (going round in circles) --
     # tries another way: the spot just ahead is blocked (return_avoid_radius_m)
     # and the route replanned; failing that, planned on the raw /map without
     # wall memory (drifted submaps can leave a wall drawn twice). After
     # return_max_reroutes it keeps trying until return_timeout_s, then lands.
     # (Gazebo annex5 grid run 162248, 2026-11-26: the return froze for 150 s
     # beside a wall at (14, 5), replanning the same path again and again.)
-    return_stall_s: float = 20.0
-    return_progress_m: float = 0.5
+    # The window is long on purpose: a replan can show a briefly shorter way
+    # home, and a 20 s window then called a moving drone 'blocked' and sent it
+    # round a 50 m detour (Gazebo annex5 grid run 20261128_144423).
+    return_stall_s: float = 90.0
+    return_progress_m: float = 1.0
     return_avoid_radius_m: float = 0.5
     return_avoid_ahead_m: float = 0.7
     return_max_reroutes: int = 3
@@ -309,8 +313,7 @@ class MainMission:
         self._return_avoid: List[Tuple[float, float]] = []  # spots the return could not get past
         self._return_raw = False  # plan the return without wall memory
         self._return_reroutes = 0
-        self._return_best = math.inf  # least path left to the entry so far
-        self._return_best_at: Optional[float] = None
+        self._return_track: deque = deque()  # (now, path left to the entry)
 
     # -- operator commands ----------------------------------------------------
 
@@ -633,17 +636,25 @@ class MainMission:
         return self._raw_grid
 
     def _return_stalled(self, now: float, remaining: float) -> bool:
-        """No return_progress_m of progress (path left) in return_stall_s."""
+        """The path left to the entry is not return_progress_m shorter now
+        (at best) than return_stall_s ago -- compared over a sliding window,
+        so one briefly shorter replan can't make a later stall out of it."""
         c = self.config
-        if self._return_best_at is None or remaining < self._return_best - c.return_progress_m:
-            self._return_best = min(self._return_best, remaining) if self._return_best_at is not None else remaining
-            self._return_best_at = now
+        track = self._return_track
+        track.append((now, remaining))
+        while len(track) > 1 and now - track[1][0] >= c.return_stall_s:
+            track.popleft()
+        then = track[0][0]
+        if now - then < c.return_stall_s:
             return False
-        return now - self._return_best_at >= c.return_stall_s
+        third = c.return_stall_s / 3
+        start = max(r for t, r in track if t <= then + third)  # robust to one short replan
+        end = min(r for t, r in track if t >= now - third)
+        return start - end < c.return_progress_m
 
     def _reroute_return(self, now: float, grid: PlanningGrid, map_grid: dict, pose: Tuple[float, float]) -> None:
         c = self.config
-        self._return_best, self._return_best_at = math.inf, None  # a fresh window either way
+        self._return_track.clear()  # a fresh window either way
         if self._return_reroutes >= c.return_max_reroutes:
             self._follower.clear()
             self._last_plan = -math.inf
