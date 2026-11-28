@@ -1,6 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cornerToMap } from "./arenaGrid";
-import { COLOR_GRID_WALL, COLOR_OCCUPIED, MAP_OCCUPIED_MIN, renderOccupancyMapCanvas, rotatedBounds } from "./mapRender";
+import {
+  COLOR_DRONE,
+  COLOR_GRID_WALL,
+  COLOR_OCCUPIED,
+  COLOR_TRAIL,
+  COLOR_TRAIL_START,
+  MAP_OCCUPIED_MIN,
+  renderOccupancyMapCanvas,
+  rotatedBounds,
+} from "./mapRender";
 import type { ArenaGrid, MapResponse } from "./types";
 
 describe("rotatedBounds", () => {
@@ -41,7 +50,10 @@ function fakeCanvas() {
   };
   const fills: { style: string; corners: Pt[] }[] = [];
   const lines: { style: string; from: Pt; to: Pt }[] = [];
+  const strokes: { style: string; pts: Pt[] }[] = [];
+  const arcs: { fill: string; stroke: string; center: Pt }[] = [];
   let pathPts: Pt[] = [];
+  let arcCenter: Pt | null = null;
   const ctx = {
     fillStyle: "",
     strokeStyle: "",
@@ -54,6 +66,7 @@ function fakeCanvas() {
     },
     beginPath: () => {
       pathPts = [];
+      arcCenter = null;
     },
     moveTo: (x: number, y: number) => {
       pathPts.push(apply(x, y));
@@ -62,16 +75,22 @@ function fakeCanvas() {
       pathPts.push(apply(x, y));
     },
     closePath: () => {},
-    fill: () => {},
-    arc: () => {},
+    fill() {
+      if (arcCenter) arcs.push({ fill: this.fillStyle, stroke: "", center: arcCenter });
+    },
+    arc: (x: number, y: number) => {
+      arcCenter = apply(x, y);
+    },
     setLineDash: () => {},
     stroke() {
+      if (arcCenter) arcs.push({ fill: "", stroke: this.strokeStyle, center: arcCenter });
       if (pathPts.length === 2) lines.push({ style: this.strokeStyle, from: pathPts[0], to: pathPts[1] });
+      if (pathPts.length >= 2) strokes.push({ style: this.strokeStyle, pts: [...pathPts] });
     },
   };
   const canvas = document.createElement("canvas");
   vi.spyOn(canvas, "getContext").mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
-  return { canvas, fills, lines };
+  return { canvas, fills, lines, strokes, arcs };
 }
 
 afterEach(() => {
@@ -169,5 +188,70 @@ describe("renderOccupancyMapCanvas", () => {
     const inside = ([x, y]: Pt) =>
       x >= Math.min(...xs) - 1e-6 && x <= Math.max(...xs) + 1e-6 && y >= Math.min(...ys) - 1e-6 && y <= Math.max(...ys) + 1e-6;
     expect(grid.flatMap((l) => [l.from, l.to]).some(inside)).toBe(true);
+  });
+});
+
+describe("flown-path trail", () => {
+  const near = (a: Pt, b: Pt) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-6;
+
+  it.each([0, 12, -7])("draws the trail in the drone marker's frame (arena %s deg), ending on the marker", (deg) => {
+    const map = floor();
+    const trail = [
+      { x: 1, y: 1 },
+      { x: 2, y: 1.5 },
+      { x: 3, y: 3 },
+    ];
+    const { canvas, strokes, arcs } = fakeCanvas();
+    renderOccupancyMapCanvas(canvas, {
+      map,
+      cellPx: 4,
+      arena: deg === 0 ? null : arenaAt(deg),
+      trail,
+      dronePosition: { x: 3, y: 3 },
+    });
+    const line = strokes.find((s) => s.style === COLOR_TRAIL)!;
+    expect(line.pts).toHaveLength(3);
+    const marker = arcs.find((a) => a.fill === COLOR_DRONE)!;
+    expect(near(line.pts[2], marker.center)).toBe(true); // newest point under the drone dot
+    const start = arcs.find((a) => a.stroke === COLOR_TRAIL_START)!;
+    expect(near(start.center, line.pts[0])).toBe(true); // ring on the start point
+    // 1 m east of start = 10 cells x 4 px away on screen, whatever the turn
+    const d = Math.hypot(line.pts[1][0] - line.pts[0][0], line.pts[1][1] - line.pts[0][1]);
+    expect(d).toBeCloseTo(Math.hypot(1, 0.5) * 40, 6);
+  });
+
+  it("is drawn before (under) the drone marker", () => {
+    const order: string[] = [];
+    const { canvas, strokes, arcs } = fakeCanvas();
+    const ctx = canvas.getContext("2d") as unknown as { stroke: () => void; fill: () => void };
+    const stroke = ctx.stroke.bind(ctx);
+    const fill = ctx.fill.bind(ctx);
+    ctx.stroke = () => {
+      stroke();
+      if (strokes.length && strokes[strokes.length - 1].style === COLOR_TRAIL && !order.includes("trail")) order.push("trail");
+    };
+    ctx.fill = () => {
+      fill();
+      if (arcs.length && arcs[arcs.length - 1].fill === COLOR_DRONE && !order.includes("drone")) order.push("drone");
+    };
+    renderOccupancyMapCanvas(canvas, {
+      map: floor(),
+      cellPx: 4,
+      trail: [
+        { x: 1, y: 1 },
+        { x: 2, y: 2 },
+      ],
+      dronePosition: { x: 2, y: 2 },
+    });
+    expect(order).toEqual(["trail", "drone"]);
+  });
+
+  it("draws nothing for an empty or hidden trail", () => {
+    for (const trail of [[], null, undefined]) {
+      const { canvas, strokes, arcs } = fakeCanvas();
+      renderOccupancyMapCanvas(canvas, { map: floor(), cellPx: 4, trail });
+      expect(strokes.some((s) => s.style === COLOR_TRAIL)).toBe(false);
+      expect(arcs.some((a) => a.stroke === COLOR_TRAIL_START)).toBe(false);
+    }
   });
 });

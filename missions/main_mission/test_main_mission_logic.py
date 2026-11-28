@@ -420,21 +420,85 @@ class TestReturnStall:
     def test_progress_is_not_a_stall(self):
         grid = pillar_room()
         m, t = _returning_from(grid, (3.4, 0.0), CFG)
-        assert not m._return_stalled(t, 6.0)
-        assert not m._return_stalled(t + 15, 5.0)
-        assert not m._return_stalled(t + 30, 4.4)  # 0.6 m better: progress
-        assert not m._return_stalled(t + 45, 4.3)
-        assert m._return_stalled(t + 50.5, 4.2)  # < 0.5 m in 20 s
+        # closing in at 0.05 m/s (one 3 s replan shows a way 4 m shorter), then circling
+        for k in range(200):
+            left = 20.0 - 0.05 * k - (4.0 if 100 <= k < 103 else 0.0)
+            assert not m._return_stalled(t + k, left), k
+        flat = 20.0 - 0.05 * 199
+        stalled_at = None
+        for k in range(200, 400):
+            if m._return_stalled(t + k, flat + 0.2 * math.sin(k)):
+                stalled_at = k
+                break
+        assert stalled_at is not None and 270 <= stalled_at <= 300  # ~90 s after the last metre of progress
 
-    def test_no_way_home_at_all_still_lands_after_the_return_timeout(self):
+    def test_blocked_return_keeps_trying_past_its_time(self):
         grid = pillar_room()
         cfg = replace(CFG, return_timeout_s=60.0)
         m, t = _returning_from(grid, (3.4, 0.0), cfg)
-        t_end = t + 200
-        while t < t_end and m.state == RETURNING:
+        t_end = t + 400
+        while t < t_end:
             t += 0.25
             m.tick(t, flying(pos=(3.4, 0.0, 1.0)), seen(pose=(3.4, 0.0, 0.0), grid=grid))
-        assert m.state == LANDING
-        assert "too long" in m.detail
-        assert m._return_reroutes == cfg.return_max_reroutes
-        assert t < 3.0 + cfg.explore_budget_s + 1 + cfg.return_timeout_s + 1
+        assert m.state == RETURNING  # never lands in the maze for time
+        assert m._return_overtime
+        assert m._return_cycles >= 1  # the alternatives started over
+        assert any(a.kind == "goto" for a in m.tick(t + 0.25, flying(pos=(3.4, 0.0, 1.0)),
+                                                     seen(pose=(3.4, 0.0, 0.0), grid=grid)))
+
+    def test_over_time_return_still_lands_at_the_entry(self):
+        grid = pillar_room()
+        cfg = replace(CFG, return_timeout_s=10.0)
+        m, t = _returning_from(grid, (3.4, 0.0), cfg)
+        for _ in range(200):  # 50 s, well past the 10 s expectation
+            t += 0.25
+            m.tick(t, flying(pos=(3.4, 0.0, 1.0)), seen(pose=(3.4, 0.0, 0.0), grid=grid))
+        assert m.state == RETURNING and m._return_overtime
+        m.tick(t + 0.25, flying(pos=(0.1, 0.0, 1.0)), seen(pose=(0.1, 0.0, 0.0), grid=grid))
+        assert m.state == LANDING and m._outcome == COMPLETE
+
+
+class TestTurnBack:
+    """Dynamic turn-back: explore while time_left - margin > factor * est_return."""
+
+    CFG_T = MainConfig(flight_limit_s=400.0, turnback_margin_s=50.0, turnback_factor=1.5,
+                       return_speed_mps=0.5, return_allowance_s=10.0, return_timeout_s=30.0,
+                       land_reserve_s=20.0)
+
+    def test_turns_back_when_the_way_home_needs_the_time_left(self):
+        m = airborne(self.CFG_T)  # START at t=0
+        # 2.5 m home on the open room map: est = 2.5 / 0.5 + 10 = 15 s -> turn at 400 - 50 - 22.5
+        assert m._turnback_reason(300.0, (2.5, 0.0), ROOM) is None
+        assert m._est_return_s == pytest.approx(15.0, abs=0.6)
+        m._est_return_at = -math.inf
+        reason = m._turnback_reason(330.0, (2.5, 0.0), ROOM)
+        assert reason is not None and "turn back" in reason
+
+    def test_further_from_home_turns_back_earlier(self):
+        near, far = airborne(self.CFG_T), airborne(self.CFG_T)
+        def first_turn(m, pose):
+            for t in range(100, 400, 5):
+                m._est_return_at = -math.inf
+                if m._turnback_reason(float(t), pose, ROOM):
+                    return t
+        assert first_turn(far, (2.5, 2.5)) < first_turn(near, (1.0, 0.0))
+
+    def test_tick_starts_the_return_and_sets_a_scaled_deadline(self):
+        m = airborne(self.CFG_T)
+        m.tick(335.0, flying(pos=(2.5, 0.0, 1.0)), seen(pose=(2.5, 0.0, 0.0)))
+        assert m.state == RETURNING and "turn back" in m.detail
+        # deadline = max(30, 1.5 * 15) = 30 s, inside the 400 - 20 s reserve
+        assert m._return_deadline == pytest.approx(335.0 + 30.0, abs=1.0)
+
+    def test_expected_return_time_never_passes_the_flight_limit_and_is_only_a_warning(self):
+        cfg = replace(self.CFG_T, return_timeout_s=200.0)
+        m = airborne(cfg)
+        m.tick(340.0, flying(pos=(2.5, 0.0, 1.0)), seen(pose=(2.5, 0.0, 0.0)))
+        assert m.state == RETURNING
+        assert m._return_deadline == pytest.approx(400.0 - 20.0)
+        m.tick(381.0, flying(pos=(2.5, 0.0, 1.0)), seen(pose=(2.5, 0.0, 0.0)))
+        assert m.state == RETURNING and "still flying to the entry" in m.detail
+
+    def test_no_limit_no_turn_back(self):
+        m = airborne(replace(self.CFG_T, flight_limit_s=None))
+        assert m._turnback_reason(10000.0, (2.5, 0.0), ROOM) is None

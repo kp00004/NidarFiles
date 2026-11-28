@@ -24,6 +24,10 @@ export const COLOR_GRID_WALL = "#f0883e"; // orange
 export const COLOR_GRID_OPEN = "#3fb950"; // ok green
 export const COLOR_GRID_UNKNOWN = "rgba(139, 148, 158, 0.3)"; // dim, faint
 export const COLOR_GRID_ENTRY = "rgba(56, 139, 253, 0.22)"; // accent, translucent
+// Flown-path trail: pastel pink, distinct from the blue planned path/drone,
+// the purple frontiers, the orange/green grid edges and the white walls.
+export const COLOR_TRAIL = "rgba(247, 120, 186, 0.85)";
+export const COLOR_TRAIL_START = "#f778ba";
 
 // nav_msgs/OccupancyGrid cell semantics (standard for /map and
 // /simulation/map; /coverage_grid and /simulation/coverage_grid reuse the
@@ -67,6 +71,9 @@ export interface RenderMapOptions {
    * (and the maze walls) sit square to the screen instead of a few degrees
    * off (default: on whenever an arena grid is known). */
   squareToGrid?: boolean;
+  /** Where the drone has flown (map frame, oldest first): a line under the
+   * planned path and the drone marker, with a ring on its first point. */
+  trail?: { x: number; y: number }[] | null;
 }
 
 /** Canvas size (px) that holds a w x h drawing turned by `theta` rad. */
@@ -95,6 +102,7 @@ export function renderOccupancyMapCanvas(canvas: HTMLCanvasElement, options: Ren
     cellPx = 8,
     arena,
     squareToGrid = true,
+    trail,
   } = options;
   if (map.data == null || map.width == null || map.height == null || map.resolution == null) {
     return;
@@ -201,6 +209,29 @@ export function renderOccupancyMapCanvas(canvas: HTMLCanvasElement, options: Ren
       ctx.lineTo(x1, y1);
       ctx.stroke();
     }
+  }
+
+  // -- flown path (trail): same map->canvas mapping as the drone marker --
+  if (trail && trail.length > 0) {
+    const pts = trail.map((pt) => {
+      const [px, py] = worldToCanvas(pt.x, pt.y, originX, originY, map.resolution!, cellPx);
+      return [px, height - py] as const;
+    });
+    if (pts.length > 1) {
+      ctx.strokeStyle = COLOR_TRAIL;
+      ctx.lineWidth = 2;
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      pts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+      ctx.stroke();
+    }
+    // start point: a small hollow ring
+    ctx.strokeStyle = COLOR_TRAIL_START;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(pts[0][0], pts[0][1], 5, 0, Math.PI * 2);
+    ctx.stroke();
   }
 
   // -- planned path --

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import MapPanel from "./MapPanel";
 import * as api from "../api";
 
@@ -16,6 +16,7 @@ function mockMapApis(map: Awaited<ReturnType<typeof api.getMap>>) {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  window.localStorage.clear();
 });
 
 describe("MapPanel", () => {
@@ -128,5 +129,68 @@ describe("MapPanel with the radio SLAM map", () => {
     render(<MapPanel telemetry={null} />);
     expect(await screen.findByText(/position 0\.12, -0\.03 m, heading 90°/)).toBeInTheDocument();
     expect(screen.getByText(/updated 0\.6 s ago/)).toBeInTheDocument();
+  });
+});
+
+describe("MapPanel flown-path trail", () => {
+  const radioWith = (nonce: number | null) => ({
+    enabled: true, port: "socket://127.0.0.1:5800", baud: 115200, port_open: true, port_error: null,
+    jetson_link_up: true, jetson_heartbeat_age_s: 0.5, jetson_mission_state: "exploring",
+    jetson_mission: "main_mission_sim",
+    last_command:
+      nonce == null
+        ? null
+        : { command: "start", mission_code: 4, nonce, attempts: 1, acked: true, result: 0, reason: "OK", time: "t" },
+  });
+  // each /api/map poll moves the drone 1 m east
+  function mockMovingDrone() {
+    let x = 0;
+    vi.spyOn(api, "getMap").mockImplementation(async () => ({
+      resolution: 0.25, width: 8, height: 8, data: new Array(64).fill(0), origin_x: -1, origin_y: -1,
+      robot: { x: x++, y: 0, yaw_deg: 0 }, age_s: 0.1,
+    }));
+    vi.spyOn(api, "getCoverage").mockResolvedValue(EMPTY_COVERAGE);
+    vi.spyOn(api, "getPath").mockResolvedValue(EMPTY_PATH);
+    vi.spyOn(api, "getFrontiers").mockResolvedValue(EMPTY_FRONTIERS);
+  }
+  const controls = () => screen.getByTestId("trail-controls");
+  const WAIT = { timeout: 4000 };
+
+  it("collects the drone's positions, and Clear / Hide only change the display", async () => {
+    mockMovingDrone();
+    vi.spyOn(api, "getRadioStatus").mockResolvedValue(radioWith(7));
+    render(<MapPanel telemetry={null} />);
+    await waitFor(() => expect(controls()).toHaveTextContent(/flown path: [2-9] points \(ring = start\)/), WAIT);
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear trail" }));
+    expect(controls()).toHaveTextContent("flown path: 0 points");
+
+    fireEvent.click(screen.getByRole("button", { name: "Hide trail" }));
+    expect(screen.getByRole("button", { name: "Show trail" })).toBeInTheDocument();
+  }, 10000);
+
+  it("starts a new trail when a new mission START is acknowledged, and keeps it over a reload", async () => {
+    mockMovingDrone();
+    const radio = vi.spyOn(api, "getRadioStatus").mockResolvedValue(radioWith(7));
+    const first = render(<MapPanel telemetry={null} />);
+    await waitFor(() => expect(controls()).toHaveTextContent(/flown path: [2-9] points/), WAIT);
+    first.unmount();
+
+    // reload during the same mission: the saved trail comes back
+    render(<MapPanel telemetry={null} />);
+    expect(await screen.findByTestId("trail-controls")).toHaveTextContent(/flown path: [3-9] points/);
+
+    // new START (new nonce): the trail restarts from the next position
+    radio.mockResolvedValue(radioWith(8));
+    await waitFor(() => expect(controls()).toHaveTextContent(/flown path: 1 point(?!s)/), WAIT);
+  }, 15000);
+
+  it("still shows the map when radio status is unavailable (trail never resets)", async () => {
+    mockMovingDrone();
+    vi.spyOn(api, "getRadioStatus").mockRejectedValue(new Error("404"));
+    render(<MapPanel telemetry={null} />);
+    expect(await screen.findByTestId("map-canvas")).toBeInTheDocument();
+    expect(screen.queryByText(/map fetch failed/)).not.toBeInTheDocument();
+    expect(controls()).toHaveTextContent(/flown path: 1 point/);
   });
 });

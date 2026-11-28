@@ -28,7 +28,8 @@ Safety rules (on top of hover's, which are kept as-is):
   - SLAM pose lost -> hold position; still lost after slam_lost_land_s -> LAND.
   - Low battery, geofence (too far from the entry) or the time budget ->
     RETURNING; critical battery -> LAND where it is.
-  - No path home, or the return takes too long -> LAND where it is.
+  - No path home at all -> LAND where it is. A return that runs over its
+    estimated time only says so: it keeps flying to the entry (kp, 2026-11-28).
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ from explore_logic import (
     ExploreConfig,
     Explorer,
     GridExplorer,
+    GridThenFrontierExplorer,
     FollowConfig,
     PathFollower,
     PlanningGrid,
@@ -78,18 +80,45 @@ FLYING_STATES = frozenset({TAKING_OFF, EXPLORING, RETURNING})
 class MainConfig:
     takeoff_altitude_m: float = 1.0
     cruise_speed_mps: float = 0.4  # DO_CHANGE_SPEED after takeoff (GUIDED)
-    explore_budget_s: float = 600.0  # then return, whatever is left (15 min bonus)
+    # Optional fixed cap on exploring (None = only the dynamic turn-back below).
+    explore_budget_s: Optional[float] = None
+    # Dynamic turn-back (kp 2026-11-28: use the rulebook's 30 min to map as
+    # much as possible, but ALWAYS get home and land at the entry). Every
+    # turnback_check_s the way home is planned on the current map (A*) and
+    #   est_return = path length / return_speed_mps + return_allowance_s
+    # (return_speed_mps = the real average speed home incl. corners, the scan
+    # guard and pauses -- well below cruise). Exploring goes on while
+    #   time_left - turnback_margin_s > turnback_factor * est_return
+    # with time_left = flight_limit_s - time since START. The margin covers
+    # landing and the unexpected; the low/critical battery limits stay hard
+    # failsafes on top.
+    flight_limit_s: Optional[float] = 1800.0  # rulebook: 30 min max flight; None = no time limit
+    turnback_margin_s: float = 150.0
+    turnback_factor: float = 1.5
+    return_speed_mps: float = 0.2
+    return_allowance_s: float = 30.0
+    turnback_check_s: float = 10.0
+    # Expected return time = max(return_timeout_s, turnback_factor * est_return
+    # at the turn), capped at flight_limit_s - land_reserve_s. Going past it is
+    # a WARNING (status/GCS detail) only: the drone keeps flying to the entry
+    # and lands there (kp 2026-11-28). Only real failsafes land it in place.
     return_timeout_s: float = 240.0
-    # A return that makes no progress (path left to the entry shrinks by less
-    # than return_progress_m in return_stall_s, or the follower reports stuck)
+    land_reserve_s: float = 60.0
+    # A return that makes no progress -- the follower reports stuck (hardly
+    # moved in its stuck window), or the path left to the entry has not got
+    # return_progress_m shorter in return_stall_s (going round in circles) --
     # tries another way: the spot just ahead is blocked (return_avoid_radius_m)
     # and the route replanned; failing that, planned on the raw /map without
     # wall memory (drifted submaps can leave a wall drawn twice). After
-    # return_max_reroutes it keeps trying until return_timeout_s, then lands.
+    # return_max_reroutes the alternatives start over (keep trying; time
+    # running out never lands it in the maze -- kp 2026-11-28).
     # (Gazebo annex5 grid run 162248, 2026-11-26: the return froze for 150 s
     # beside a wall at (14, 5), replanning the same path again and again.)
-    return_stall_s: float = 20.0
-    return_progress_m: float = 0.5
+    # The window is long on purpose: a replan can show a briefly shorter way
+    # home, and a 20 s window then called a moving drone 'blocked' and sent it
+    # round a 50 m detour (Gazebo annex5 grid run 20261128_144423).
+    return_stall_s: float = 90.0
+    return_progress_m: float = 1.0
     return_avoid_radius_m: float = 0.5
     return_avoid_ahead_m: float = 0.7
     return_max_reroutes: int = 3
@@ -277,6 +306,11 @@ class MainMission:
         self._started_at: Optional[float] = None
         self._explore_started: Optional[float] = None
         self._return_started: Optional[float] = None
+        self._return_deadline: Optional[float] = None  # expected end of the return (warning only)
+        self._return_overtime = False
+        self._return_cycles = 0
+        self._est_return_s: Optional[float] = None  # latest estimate of the time home (s)
+        self._est_return_at = -math.inf
         self._entry: Optional[EntryPose] = None
         self._speed_sent: Optional[float] = None
         self._transform = SimilarityTransform2D(
@@ -289,7 +323,7 @@ class MainMission:
         # with the FCU pose from the same moment (its age), not the newest.
         self._local_history: deque = deque(maxlen=150)
         self._jump_since: Optional[float] = None
-        self._explorer = GridExplorer(config.explore) if config.explore.explore_mode == "grid" else Explorer(config.explore)
+        self._explorer = GridThenFrontierExplorer(config.explore) if config.explore.explore_mode == "grid" else Explorer(config.explore)
         self._follower = PathFollower(config.follow)
         self._last_plan = -math.inf
         self._empty_cycles = 0
@@ -309,8 +343,7 @@ class MainMission:
         self._return_avoid: List[Tuple[float, float]] = []  # spots the return could not get past
         self._return_raw = False  # plan the return without wall memory
         self._return_reroutes = 0
-        self._return_best = math.inf  # least path left to the entry so far
-        self._return_best_at: Optional[float] = None
+        self._return_track: deque = deque()  # (now, path left to the entry)
 
     # -- operator commands ----------------------------------------------------
 
@@ -534,8 +567,10 @@ class MainMission:
                 reason = f"geofence: {c.geofence_m:.0f} m from the entry"
             elif self._battery_below(snap, c.low_battery_v):
                 reason = f"low battery ({snap.battery_voltage_v:.2f} V)"
-            elif now - self._explore_started >= c.explore_budget_s:
+            elif c.explore_budget_s is not None and now - self._explore_started >= c.explore_budget_s:
                 reason = f"exploration time budget ({c.explore_budget_s:.0f} s) used"
+            else:
+                reason = self._turnback_reason(now, (x, y), seen.map_grid)
             if reason:
                 return self._begin_return(now, reason)
 
@@ -583,8 +618,11 @@ class MainMission:
         if self.state == RETURNING:
             if math.hypot(x - entry.x, y - entry.y) <= c.entry_tolerance_m:
                 return self._land(now, f"back at the entry ({self._return_reason}) -- landing", COMPLETE)
-            if now - self._return_started > c.return_timeout_s:
-                return self._land(now, "return took too long -- landing where it is", FAILED)
+            if now > self._return_deadline and not self._return_overtime:
+                # only a warning: the drone keeps flying home (kp 2026-11-28)
+                self._return_overtime = True
+                self.detail = (f"return over its expected time ({self._return_deadline - self._return_started:.0f} s) "
+                               f"-- still flying to the entry")
 
         if not self._follower.path:
             return self._hold_here(snap)
@@ -633,22 +671,34 @@ class MainMission:
         return self._raw_grid
 
     def _return_stalled(self, now: float, remaining: float) -> bool:
-        """No return_progress_m of progress (path left) in return_stall_s."""
+        """The path left to the entry is not return_progress_m shorter now
+        (at best) than return_stall_s ago -- compared over a sliding window,
+        so one briefly shorter replan can't make a later stall out of it."""
         c = self.config
-        if self._return_best_at is None or remaining < self._return_best - c.return_progress_m:
-            self._return_best = min(self._return_best, remaining) if self._return_best_at is not None else remaining
-            self._return_best_at = now
+        track = self._return_track
+        track.append((now, remaining))
+        while len(track) > 1 and now - track[1][0] >= c.return_stall_s:
+            track.popleft()
+        then = track[0][0]
+        if now - then < c.return_stall_s:
             return False
-        return now - self._return_best_at >= c.return_stall_s
+        third = c.return_stall_s / 3
+        start = max(r for t, r in track if t <= then + third)  # robust to one short replan
+        end = min(r for t, r in track if t >= now - third)
+        return start - end < c.return_progress_m
 
     def _reroute_return(self, now: float, grid: PlanningGrid, map_grid: dict, pose: Tuple[float, float]) -> None:
         c = self.config
-        self._return_best, self._return_best_at = math.inf, None  # a fresh window either way
+        self._return_track.clear()  # a fresh window either way
         if self._return_reroutes >= c.return_max_reroutes:
+            # back off and start over: forget the avoided spots and the raw
+            # map, replan the plain way home (the map may have improved)
+            self._return_avoid, self._return_raw, self._return_reroutes = [], False, 0
+            self._return_cycles += 1
             self._follower.clear()
             self._last_plan = -math.inf
             self.detail = (f"return still blocked after {c.return_max_reroutes} other routes -- "
-                           f"retrying, landing after {c.return_timeout_s:.0f} s")
+                           f"starting over (round {self._return_cycles + 1}), still flying home")
             return
         self._return_reroutes += 1
         spot = self._follower.point_ahead(pose, c.return_avoid_ahead_m)
@@ -721,6 +771,9 @@ class MainMission:
     def _begin_return(self, now: float, reason: str) -> List[Action]:
         self.state = RETURNING
         self._return_started = now
+        self._return_deadline = self._return_deadline_at(now)
+        self._return_overtime = False
+        self._return_cycles = 0
         self._return_reason = reason
         self._follower.clear()
         self._last_plan = -math.inf
@@ -728,6 +781,50 @@ class MainMission:
         self._reset_return_progress()
         self.detail = f"{reason} -- returning to the entry"
         return self._hold_here(self._snap)
+
+    # -- internals: time ---------------------------------------------------------
+
+    def _time_left(self, now: float) -> Optional[float]:
+        c = self.config
+        if c.flight_limit_s is None or self._started_at is None:
+            return None
+        return c.flight_limit_s - (now - self._started_at)
+
+    def _estimate_return(self, now: float, pose: Tuple[float, float], map_grid: dict) -> Optional[float]:
+        """Seconds home on the current map (re-planned every turnback_check_s).
+        No path found: keep the last estimate, or twice the straight line."""
+        c = self.config
+        if now - self._est_return_at >= c.turnback_check_s:
+            self._est_return_at = now
+            grid = self._planning_grid(map_grid)
+            path = plan_path(grid, pose, (self._entry.x, self._entry.y), c.explore.snap_radius_m)
+            if path is not None:
+                length = path_length(path)
+            elif self._est_return_s is not None:
+                return self._est_return_s
+            else:
+                length = 2.0 * math.hypot(pose[0] - self._entry.x, pose[1] - self._entry.y)
+            self._est_return_s = length / c.return_speed_mps + c.return_allowance_s
+        return self._est_return_s
+
+    def _turnback_reason(self, now: float, pose: Tuple[float, float], map_grid: dict) -> Optional[str]:
+        c = self.config
+        left = self._time_left(now)
+        if left is None:
+            return None
+        est = self._estimate_return(now, pose, map_grid)
+        if est is None or left - c.turnback_margin_s > c.turnback_factor * est:
+            return None
+        return f"time to turn back: {left:.0f} s of flight left, ~{est:.0f} s home"
+
+    def _return_deadline_at(self, now: float) -> float:
+        c = self.config
+        est = self._est_return_s
+        span = c.return_timeout_s if est is None else max(c.return_timeout_s, c.turnback_factor * est)
+        left = self._time_left(now)
+        if left is not None:
+            span = min(span, max(0.0, left - c.land_reserve_s))
+        return now + span
 
     def _planning_grid(self, map_grid: dict) -> PlanningGrid:
         """Rebuilt only when a new /map arrives (~1 Hz), not every tick."""

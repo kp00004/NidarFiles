@@ -424,3 +424,22 @@ class TestRerouteHelpers:
         f.set_path([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)], 0.0)
         assert f.point_ahead((0.2, 0.0), 0.5) == pytest.approx((0.7, 0.0))
         assert f.point_ahead((0.8, 0.0), 0.5) == pytest.approx((1.0, 0.3))
+
+
+class TestGridThenFrontier:
+    def test_frontier_explorer_takes_over_when_the_grid_sees_nothing(self):
+        from explore_logic import GridThenFrontierExplorer
+        rows = ["#" * 30] + ["#" + "." * 18 + "?" * 10 + "#"] * 10 + ["#" * 30]
+        grid = grid_from_rows(rows)
+        ex = GridThenFrontierExplorer(ExploreConfig(hard_clearance_m=0.3, min_frontier_cells=3, explore_mode="grid"))
+        ex.grid.choose = lambda *a, **k: None  # the grid's edges all read 'closed' (doubled walls)
+        choice = ex.choose(grid, (0.5, 0.6), EntryPose(0.5, 0.6, 0.0))
+        assert choice is not None and choice.goal[0] > 1.5
+        assert ex.active is ex.frontier and ex.fallbacks == 1 and ex.goal == choice.goal
+        ex.arrived(choice.goal)
+        assert ex.goal is None and choice.goal in ex.frontier.reached
+
+    def test_complete_only_when_both_see_nothing(self):
+        from explore_logic import GridThenFrontierExplorer
+        ex = GridThenFrontierExplorer(ExploreConfig(hard_clearance_m=0.3, explore_mode="grid"))
+        assert ex.choose(CORRIDOR, (0.5, 0.6), EntryPose(0.5, 0.6, 0.0)) is None
