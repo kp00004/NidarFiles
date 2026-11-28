@@ -80,7 +80,11 @@ CONFIG = MainConfig(
     # low-battery return and 14.0 V landing stay hard failsafes on top.
     flight_limit_s=1500.0,
     return_speed_mps=0.12,
-    geofence_m=20.0,
+    # Rulebook arena <= 15 x 15 m with the entry at a corner: its far corner
+    # is ~21.2 m from the launch spot (more with the launch box outside the
+    # gap). 20 m sent the drone home early from far-corner rooms (maze_bench.py
+    # 2026-11-28: annex5 frontier returned on 'geofence' at 425 s).
+    geofence_m=23.0,
     min_battery_voltage_v=14.7,  # 4S at rest (= BATT_ARM_VOLT)
     low_battery_v=14.5,  # -> return to the entry
     critical_battery_v=14.0,  # -> land where it is (BATT_CRT_VOLT also lands)

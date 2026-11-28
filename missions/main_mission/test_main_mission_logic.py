@@ -502,3 +502,24 @@ class TestTurnBack:
     def test_no_limit_no_turn_back(self):
         m = airborne(replace(self.CFG_T, flight_limit_s=None))
         assert m._turnback_reason(10000.0, (2.5, 0.0), ROOM) is None
+
+
+def _mission_py_config_values(name):
+    """Keyword values of MainConfig(...) assigned to `name` in mission.py (it
+    imports rclpy, so it is read with ast instead of imported)."""
+    import ast
+    import os
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "mission.py"), encoding="utf-8").read()
+    for node in ast.parse(src).body:
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == name for t in node.targets):
+            return {k.arg: ast.literal_eval(k.value) for k in node.value.keywords
+                    if isinstance(k.value, ast.Constant)}
+    raise AssertionError(f"{name} not found in mission.py")
+
+
+@pytest.mark.parametrize("name", ["CONFIG", "CONFIG_SIM"])
+def test_geofence_covers_the_whole_arena(name):
+    # rulebook arena <= 15 x 15 m, entry at a corner, launch box just outside
+    # it: the far corner is ~21.2 m + ~0.5 m away. A smaller geofence ends the
+    # exploration early in far-corner rooms (maze_bench.py, 2026-11-28).
+    assert _mission_py_config_values(name)["geofence_m"] >= 15 * math.sqrt(2) + 1.0

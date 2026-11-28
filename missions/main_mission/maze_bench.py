@@ -4,7 +4,8 @@ Flies the REAL main_mission_logic.MainMission (frontier or grid explore mode)
 through random AirMouse arenas from sim/tools/gen_maze.py (and the Annexure 5
 reference arena as a baseline) in the 2D closed-loop sim (sim2d.Sim2D), with:
   - the real drone's flight config (mission.py CONFIG: 0.3 m/s cruise,
-    hard 0.30 / soft 0.60 m clearance, 10 min explore budget, 20 m geofence);
+    hard 0.30 / soft 0.60 m clearance, dynamic turn-back inside a 25 min
+    flight limit, 23 m geofence);
   - a 2D LiDAR mapped to 12 m (RPLIDAR A2 / Cartographer max_range) and the
     live scan (closest return per 5 deg sector, < 0.3 m ignored) that drives
     the scan push and scan stop, like mission.py's /scan;
@@ -57,8 +58,9 @@ DRONE_RADIUS_M = 0.34  # AirMouse 450 mm frame + 9 in props + guards
 REAL_CONFIG = MainConfig(
     takeoff_altitude_m=1.0,
     cruise_speed_mps=0.3,
-    explore_budget_s=600.0,
-    geofence_m=20.0,
+    flight_limit_s=1500.0,  # dynamic turn-back (feature/main-mission 0c9f99c, 89e8bd0)
+    return_speed_mps=0.12,
+    geofence_m=23.0,  # mission.py CONFIG (20.0 before 2026-11-28)
     explore=ExploreConfig(hard_clearance_m=0.30, soft_clearance_m=0.60),
     follow=FollowConfig(lookahead_m=0.5, yaw_mode="hold"),
 )
@@ -209,7 +211,7 @@ def run_one(maze: dict, mode: str, run_seed: int, config: Optional[MainConfig] =
     cfg = with_explore_mode(config or REAL_CONFIG, mode)
     track: List[Tuple[float, float]] = []
     t0 = time.time()
-    res = sim2d.run(cfg, sim=sim, track=track, max_time_s=1900.0)
+    res = sim2d.run(cfg, sim=sim, track=track, max_time_s=2100.0)
     wall_s = time.time() - t0
 
     cols, rows = maze["cols"], maze["rows"]
@@ -307,7 +309,13 @@ def _job(args):
         return {"maze": maze["seed"], "mode": mode, "state": "harness-error", "error": traceback.format_exc()[-800:]}
 
 
-CONFIGS = {"real": lambda: REAL_CONFIG}
+CONFIGS = {
+    "real": lambda: REAL_CONFIG,
+    # the rulebook's full 30 min instead of the 25 min kept until the battery is measured
+    "real30": lambda: dataclasses.replace(REAL_CONFIG, flight_limit_s=1800.0),
+    # before the geofence fix
+    "geofence20": lambda: dataclasses.replace(REAL_CONFIG, geofence_m=20.0),
+}
 
 SIZES = [(15, 15)] * 6 + [(12, 15), (15, 12), (10, 10), (12, 12)]  # mostly 15x15, some smaller / non-square
 
@@ -320,6 +328,16 @@ def sweep_jobs(n_seeds: int, modes=("frontier", "grid"), cfg_name: str = "real",
             cols, rows = SIZES[s % len(SIZES)]
             jobs.append(("gen", (s, cols, rows), mode, 1000 + s, cfg_name))
     return jobs
+
+
+# Pass/fail (kp, 2026-11-28): getting home matters most, then coverage; the
+# 15 min bonus does not. PASS = seen >= 80 % AND back and landed at the entry
+# AND flight <= 30 min.
+PASS_SEEN_PCT = 80.0
+
+
+def passed(r: dict) -> bool:
+    return bool(r.get("returned")) and r.get("flight_s", 1e9) <= 1800 and r.get("seen_pct", 0) >= PASS_SEEN_PCT
 
 
 def summarize(results: List[dict], label: str = "") -> str:
@@ -338,19 +356,21 @@ def summarize(results: List[dict], label: str = "") -> str:
 
             pct = lambda f: 100.0 * sum(1 for r in ok if f(r)) / n  # noqa: E731
             lines.append(
-                f"| {label} | {mode} | {name} ({n}) | {avg('seen_pct'):.1f} | {avg('visited_pct'):.1f} "
+                f"| {label} | {mode} | {name} ({n}) | **{pct(passed):.0f}%** "
+                f"| {pct(lambda r: r['returned'] and r['flight_s'] <= 1800):.0f}% "
+                f"| {avg('seen_pct'):.1f} | {pct(lambda r: r['seen_pct'] >= PASS_SEEN_PCT):.0f}% | {avg('visited_pct'):.1f} "
                 f"| {sum(r['rooms_seen'] for r in ok) / n:.2f}/6 | {pct(lambda r: r['rooms_seen'] == r['rooms']):.0f}% "
-                f"| {pct(lambda r: r['returned']):.0f}% | {avg('flight_s') / 60:.1f} "
-                f"| {pct(lambda r: r['flight_s'] <= 900 and r['returned']):.0f}% "
+                f"| {avg('flight_s') / 60:.1f} / {max(r['flight_s'] for r in ok) / 60:.1f} "
                 f"| {pct(lambda r: (r['return_reason'] or '').startswith('no reachable')):.0f}% "
                 f"| {avg('stuck'):.1f} | {avg('pingpong'):.1f} | {min(r['min_clear_m'] for r in ok):.2f} "
                 f"| {pct(lambda r: r['contact']):.0f}% | {len(rs) - n} |")
     return "\n".join(lines)
 
 
-TABLE_HEAD = ("| Run | Mode | Arenas | Seen % | Visited % | Rooms seen | All 6 rooms seen | Returned | Flight min "
-              "| Home <= 15 min | Ended 'map complete' | Stuck/run | Ping-pong/run | Min wall m | Contact <0.34 | Errors |\n"
-              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
+TABLE_HEAD = ("| Run | Mode | Arenas | PASS | Home + landed < 30 min | Seen % | Seen >= 80% | Visited % | Rooms seen "
+              "| All 6 rooms seen | Flight min avg / max | Ended 'map complete' | Stuck/run | Ping-pong/run "
+              "| Min wall m | Contact <0.34 | Errors |\n"
+              "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 
 
 def main() -> None:
@@ -358,6 +378,7 @@ def main() -> None:
     ap.add_argument("--seeds", type=int, default=100)
     ap.add_argument("--first-seed", type=int, default=1)
     ap.add_argument("--modes", default="frontier,grid")
+    ap.add_argument("--config", default="real", choices=sorted(CONFIGS))
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     ap.add_argument("--out", default="maze_bench.json")
     ap.add_argument("--one", help="one run: a seed number or 'annex5'")
@@ -381,13 +402,13 @@ def main() -> None:
             maze = gen_maze.generate(s, cols, rows)
             rs = 1000 + s
             print(gen_maze.ascii(maze))
-        r = run_one(maze, args.mode, rs, picture=True)
+        r = run_one(maze, args.mode, rs, CONFIGS[args.config](), picture=True)
         print("\n".join(r.pop("log")))
         print(r.pop("picture"))
         print(json.dumps(r, indent=1))
         return
     from multiprocessing import Pool
-    jobs = sweep_jobs(args.seeds, tuple(args.modes.split(",")), first_seed=args.first_seed)
+    jobs = sweep_jobs(args.seeds, tuple(args.modes.split(",")), cfg_name=args.config, first_seed=args.first_seed)
     results = []
     t0 = time.time()
     with Pool(args.workers) as pool:
