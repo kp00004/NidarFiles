@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import Panel from "./Panel";
-import { getCoverage, getFrontiers, getMap, getPath } from "../api";
+import { getCoverage, getFrontiers, getMap, getPath, getRadioStatus } from "../api";
 import { arenaCounts, cellOf } from "../arenaGrid";
+import { appendTrail, loadTrail, missionRunKey, saveTrail, type StoredTrail } from "../flightTrail";
 import { renderOccupancyMapCanvas } from "../mapRender";
 import type {
   CoverageResponse,
@@ -36,19 +37,36 @@ export default function MapPanel({ telemetry }: { telemetry: TelemetryResponse |
   const [frontiers, setFrontiers] = useState<FrontiersResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  // Flown path (display only): every fresh SLAM position, reset on a new
+  // mission START (new command nonce), kept across page reloads.
+  const [trail, setTrail] = useState<StoredTrail>(() => loadTrail());
+  const [showTrail, setShowTrail] = useState(true);
 
   useEffect(() => {
     let mounted = true;
 
     async function poll() {
+      // Radio status only tells the trail when a new mission started; its
+      // failure (no radio, older backend) must not hide the map.
+      const radio = getRadioStatus().then(missionRunKey, () => null);
       try {
         const [m, c, p, f] = await Promise.all([getMap(), getCoverage(), getPath(), getFrontiers()]);
+        const runKey = await radio;
         if (mounted) {
           setMap(m);
           setCoverage(c);
           setPath(p);
           setFrontiers(f);
           setError(null);
+          setTrail((t) => {
+            let next = t;
+            if (runKey != null && runKey !== t.runKey) next = { runKey, points: [] };
+            if (m.robot) {
+              const points = appendTrail(next.points, m.robot);
+              if (points !== next.points) next = { ...next, points };
+            }
+            return next;
+          });
         }
       } catch (e) {
         if (mounted) setError(e instanceof Error ? e.message : String(e));
@@ -62,6 +80,8 @@ export default function MapPanel({ telemetry }: { telemetry: TelemetryResponse |
       clearInterval(id);
     };
   }, []);
+
+  useEffect(() => saveTrail(trail), [trail]);
 
   const hasMap = map?.data != null && map.data.length > 0 && map.width != null && map.height != null;
   const arena = map?.arena ?? null;
@@ -89,8 +109,12 @@ export default function MapPanel({ telemetry }: { telemetry: TelemetryResponse |
       target: telemetry?.autonomy?.target ?? telemetry?.navigation?.target ?? null,
       frontiers: frontiers?.points ?? null,
       arena: map.arena ?? null,
+      trail: showTrail ? trail.points : null,
     });
-  }, [map, coverage, path, frontiers, telemetry, hasMap]);
+  }, [map, coverage, path, frontiers, telemetry, hasMap, trail, showTrail]);
+
+  const btn = (active: boolean) =>
+    `px-2 py-0.5 rounded border ${active ? "border-accent text-text" : "border-border text-dim hover:text-text"}`;
 
   return (
     <Panel title="Map" className="col-span-full">
@@ -115,6 +139,31 @@ export default function MapPanel({ telemetry }: { telemetry: TelemetryResponse |
             ) : (
               "1 m grid: not aligned yet — the Jetson needs a few walls in the map first"
             )}
+          </div>
+          <div className="flex items-center justify-between mb-2 text-xs" data-testid="trail-controls">
+            <span className="text-dim">
+              <span className="inline-block w-3 h-0.5 align-middle mr-1" style={{ background: "#f778ba" }} />
+              flown path: {trail.points.length} point{trail.points.length === 1 ? "" : "s"}
+              {trail.points.length > 0 && " (ring = start)"}
+            </span>
+            <span className="flex gap-1.5">
+              <button
+                type="button"
+                className={btn(showTrail)}
+                onClick={() => setShowTrail((v) => !v)}
+                title="Show or hide where the drone has flown (display only)"
+              >
+                {showTrail ? "Hide trail" : "Show trail"}
+              </button>
+              <button
+                type="button"
+                className={btn(false)}
+                onClick={() => setTrail((t) => ({ ...t, points: [] }))}
+                title="Forget the flown path drawn so far (display only; a new START also clears it)"
+              >
+                Clear trail
+              </button>
+            </span>
           </div>
           <div className="overflow-auto border border-border rounded">
             <canvas ref={canvasRef} data-testid="map-canvas" />
