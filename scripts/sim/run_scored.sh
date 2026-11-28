@@ -15,7 +15,7 @@
 # Usage:
 #   scripts/sim/run_scored.sh --world annex5
 #   scripts/sim/run_scored.sh --world nidar_sim --external-gcs http://127.0.0.1:8000
-#   options: --settle S (default 60)  --timeout S (default 1200)  --keep (leave the sim running)
+#   options: --settle S (default 60)  --timeout S (default 2400)  --keep (leave the sim running)
 set -uo pipefail
 [ "$(id -u)" -eq 0 ] && { echo "ERROR: run as your normal user, not with sudo." >&2; exit 1; }
 
@@ -24,7 +24,7 @@ SIM_HOME="${NIDAR_SIM_HOME:-$HOME/nidar_sim}"
 GCS_VENV="${NIDAR_GCS_VENV:-$SIM_HOME/gcs_venv}"
 WORLD=nidar_sim
 SETTLE_S=60
-TIMEOUT_S=1200
+TIMEOUT_S=2400  # WALL seconds: Gazebo in WSL runs at ~0.6x real time (a 740 s flight took 1200 s)
 GCS_URL=""
 KEEP=false
 while [ $# -gt 0 ]; do
@@ -82,6 +82,20 @@ SIM_LOG=$(ls -d "$NIDAR_DIR"/logs/sim_* | sort | tail -1)
 MLOG="$SIM_LOG/main_mission_sim.log"
 say "SIM READY (logs $SIM_LOG); settling ${SETTLE_S}s"
 sleep "$SETTLE_S"
+# The FCU link must be steady before START: on a cold WSL start Gazebo can
+# stall ("No JSON sensor message received" in sitl.log), SITL then stops
+# heartbeating and MAVROS drops the link every ~17 s -> START refused
+# (no battery reading / FCU_NOT_CONNECTED; run 20261128_142451). Wait until
+# MAVROS has gone STABLE_S without losing the heartbeat (up to 10 min).
+STABLE_S=60
+stable=false
+for _ in $(seq 1 60); do
+  last=$(grep 'Lost connection' "$SIM_LOG/mavros.log" 2>/dev/null | tail -1 | grep -o '\[[0-9]\{10\}' | tr -d '[')
+  if [ -z "$last" ] || [ $(( $(date +%s) - last )) -ge "$STABLE_S" ]; then stable=true; break; fi
+  sleep 10
+done
+$stable || { say "VERDICT: FAILED -- FCU link never steady (MAVROS keeps losing the SITL heartbeat; Gazebo stalling?)"; stop_all; exit 1; }
+say "FCU link steady (no heartbeat loss for ${STABLE_S}s)"
 
 # -- 3. the GCS backend ---------------------------------------------------------------
 if [ -z "$GCS_URL" ]; then

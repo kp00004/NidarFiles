@@ -49,6 +49,7 @@ from explore_logic import (
     WallMemory,
     path_length,
     plan_path,
+    scan_slide,
 )
 from nidar_autonomy.geometry import wrap
 from nidar_autonomy.vehicle_snapshot import VehicleSnapshot
@@ -79,6 +80,19 @@ class MainConfig:
     cruise_speed_mps: float = 0.4  # DO_CHANGE_SPEED after takeoff (GUIDED)
     explore_budget_s: float = 600.0  # then return, whatever is left (15 min bonus)
     return_timeout_s: float = 240.0
+    # A return that makes no progress (path left to the entry shrinks by less
+    # than return_progress_m in return_stall_s, or the follower reports stuck)
+    # tries another way: the spot just ahead is blocked (return_avoid_radius_m)
+    # and the route replanned; failing that, planned on the raw /map without
+    # wall memory (drifted submaps can leave a wall drawn twice). After
+    # return_max_reroutes it keeps trying until return_timeout_s, then lands.
+    # (Gazebo annex5 grid run 162248, 2026-11-26: the return froze for 150 s
+    # beside a wall at (14, 5), replanning the same path again and again.)
+    return_stall_s: float = 20.0
+    return_progress_m: float = 0.5
+    return_avoid_radius_m: float = 0.5
+    return_avoid_ahead_m: float = 0.7
+    return_max_reroutes: int = 3
     entry_tolerance_m: float = 0.4  # "back at the entry" -> LAND
     replan_period_s: float = 3.0  # while following a path
     idle_replan_s: float = 1.0  # while holding without one (the map updates ~1 Hz)
@@ -287,6 +301,16 @@ class MainMission:
         self._grid: Optional[PlanningGrid] = None
         self._grid_source: Optional[dict] = None  # the /map dict it was built from (kept, so `is` is safe)
         self._wall_memory = WallMemory()  # walls the /map once showed (ExploreConfig.wall_memory_at)
+        self._raw_grid: Optional[PlanningGrid] = None  # the same /map without wall memory (return reroute)
+        self._raw_source: Optional[dict] = None
+        self._reset_return_progress()
+
+    def _reset_return_progress(self) -> None:
+        self._return_avoid: List[Tuple[float, float]] = []  # spots the return could not get past
+        self._return_raw = False  # plan the return without wall memory
+        self._return_reroutes = 0
+        self._return_best = math.inf  # least path left to the entry so far
+        self._return_best_at: Optional[float] = None
 
     # -- operator commands ----------------------------------------------------
 
@@ -549,7 +573,7 @@ class MainMission:
                             f"{path_length(choice.path):.1f} m, {choice.frontier_count} frontier(s)"
                         )
             elif math.hypot(x - entry.x, y - entry.y) > c.entry_tolerance_m:  # RETURNING: path home on the newest map
-                path = plan_path(grid, (x, y), (entry.x, entry.y), c.explore.snap_radius_m)
+                path = self._return_path(grid, seen.map_grid, (x, y))
                 if path is None:
                     if not self._follower.path:
                         return self._land(now, "no path back to the entry -- landing where it is", FAILED)
@@ -565,6 +589,10 @@ class MainMission:
         if not self._follower.path:
             return self._hold_here(snap)
         cmd = self._follower.step(now, (x, y), yaw, self._near_walls(seen, x, y, yaw, grid), grid.segment_clearance)
+        if self.state == RETURNING and not cmd.reached:
+            if cmd.stuck or self._return_stalled(now, cmd.remaining_m):
+                self._reroute_return(now, grid, seen.map_grid, (x, y))
+                return self._hold_here(snap)
         if cmd.reached:
             if self.state == EXPLORING and self._explorer.goal is not None:
                 self._explorer.arrived(self._explorer.goal)
@@ -582,6 +610,76 @@ class MainMission:
         target = self._scan_stop(seen, x, y, yaw, cmd.target)
         return self._speed_actions() + [self._goto_map(target, cmd.yaw)]
 
+    # -- internals: the way home ----------------------------------------------------
+
+    def _return_path(self, grid: PlanningGrid, map_grid: dict, pose: Tuple[float, float]):
+        """Path to the entry; while rerouting, around the blocked spots and/or
+        on the map without wall memory -- the plain plan if that finds none."""
+        c = self.config
+        goal = (self._entry.x, self._entry.y)
+        if self._return_avoid or self._return_raw:
+            g = self._raw_planning_grid(map_grid) if self._return_raw else grid
+            if self._return_avoid:
+                g = g.with_blocked(self._return_avoid, c.return_avoid_radius_m, keep=pose, keep_radius_m=0.3)
+            path = plan_path(g, pose, goal, c.explore.snap_radius_m)
+            if path is not None:
+                return path
+        return plan_path(grid, pose, goal, c.explore.snap_radius_m)
+
+    def _raw_planning_grid(self, map_grid: dict) -> PlanningGrid:
+        if self._raw_grid is None or self._raw_source is not map_grid:
+            self._raw_grid = PlanningGrid(map_grid, self.config.explore, self._entry, None)
+            self._raw_source = map_grid
+        return self._raw_grid
+
+    def _return_stalled(self, now: float, remaining: float) -> bool:
+        """No return_progress_m of progress (path left) in return_stall_s."""
+        c = self.config
+        if self._return_best_at is None or remaining < self._return_best - c.return_progress_m:
+            self._return_best = min(self._return_best, remaining) if self._return_best_at is not None else remaining
+            self._return_best_at = now
+            return False
+        return now - self._return_best_at >= c.return_stall_s
+
+    def _reroute_return(self, now: float, grid: PlanningGrid, map_grid: dict, pose: Tuple[float, float]) -> None:
+        c = self.config
+        self._return_best, self._return_best_at = math.inf, None  # a fresh window either way
+        if self._return_reroutes >= c.return_max_reroutes:
+            self._follower.clear()
+            self._last_plan = -math.inf
+            self.detail = (f"return still blocked after {c.return_max_reroutes} other routes -- "
+                           f"retrying, landing after {c.return_timeout_s:.0f} s")
+            return
+        self._return_reroutes += 1
+        spot = self._follower.point_ahead(pose, c.return_avoid_ahead_m)
+        goal = (self._entry.x, self._entry.y)
+        tries = []
+        if spot is not None:
+            tries.append((self._return_avoid + [spot], self._return_raw))
+            tries.append((self._return_avoid + [spot], True))
+        tries.append(([], True))
+        chosen = None
+        for avoid, raw in tries:
+            g = self._raw_planning_grid(map_grid) if raw else grid
+            if avoid:
+                g = g.with_blocked(avoid, c.return_avoid_radius_m, keep=pose, keep_radius_m=0.3)
+            path = plan_path(g, pose, goal, c.explore.snap_radius_m)
+            if path is not None:
+                chosen = (avoid, raw, path)
+                break
+        self._follower.clear()
+        self._last_plan = now  # the next periodic replan keeps to the new route
+        where = "" if spot is None else f" near ({spot[0]:.1f}, {spot[1]:.1f})"
+        if chosen is None:
+            self.detail = f"return blocked{where}, no other route ({self._return_reroutes}/{c.return_max_reroutes}) -- retrying"
+            self._last_plan = -math.inf
+            return
+        self._return_avoid, self._return_raw, path = chosen
+        self._follower.set_path(path, now)
+        how = "around it" if self._return_avoid else "on the map without remembered walls"
+        self.detail = (f"return blocked{where} -- another route {how}, {path_length(path):.1f} m "
+                       f"({self._return_reroutes}/{c.return_max_reroutes})")
+
     def _near_walls(self, seen: Perception, x: float, y: float, yaw: float, grid: PlanningGrid) -> List[Tuple[float, float]]:
         """Obstacle points (map frame) for the follower's wall push: the live
         scan placed around the drone's pose when fresh (immune to SLAM drift),
@@ -597,29 +695,16 @@ class MainMission:
 
     def _scan_stop(self, seen: Perception, x: float, y: float, yaw: float,
                    target: Tuple[float, float]) -> Tuple[float, float]:
-        """Shorten the step to `target` so it stops scan_stop_m short of any
-        live LiDAR return in its way (FollowConfig.scan_stop_m)."""
+        """Cut the part of the step to `target` that would take the drone
+        closer than scan_stop_m to a live LiDAR return (FollowConfig.scan_stop_m,
+        explore_logic.scan_slide): stops at a wall ahead, slides along a side wall."""
         f = self.config.follow
         if (not f.scan_repulsion or seen.scan_points is None or seen.scan_age_s is None
                 or seen.scan_age_s > f.scan_max_age_s):
             return target
-        vx, vy = target[0] - x, target[1] - y
-        length = math.hypot(vx, vy)
-        if length < 1e-3:
-            return target
-        ux, uy = vx / length, vy / length
         cy, sy = math.cos(yaw), math.sin(yaw)
-        allowed = length
-        for px, py in seen.scan_points:
-            mx, my = px * cy - py * sy, px * sy + py * cy  # map-frame offset from the drone
-            along = mx * ux + my * uy
-            if along <= 0 or along > length + f.scan_stop_m:
-                continue
-            if abs(mx * uy - my * ux) < f.scan_stop_halfwidth_m:
-                allowed = min(allowed, max(0.0, along - f.scan_stop_m))
-        if allowed >= length:
-            return target
-        return (x + ux * allowed, y + uy * allowed)
+        pts = [(x + px * cy - py * sy, y + px * sy + py * cy) for px, py in seen.scan_points]
+        return scan_slide((x, y), target, pts, f.scan_stop_m)
 
     def _speed_actions(self) -> List[Action]:
         """Slow until the map->local scale is learnt, then cruise (sent only
@@ -640,6 +725,7 @@ class MainMission:
         self._follower.clear()
         self._last_plan = -math.inf
         self._explorer.goal = None
+        self._reset_return_progress()
         self.detail = f"{reason} -- returning to the entry"
         return self._hold_here(self._snap)
 

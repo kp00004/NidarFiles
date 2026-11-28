@@ -35,6 +35,7 @@ frontier_explorer.py, Rish-736, adapted to these modules):
 
 from __future__ import annotations
 
+import copy
 import math
 from collections import deque
 from dataclasses import dataclass, field
@@ -159,14 +160,17 @@ class FollowConfig:
     scan_min_range_m: float = 0.3
     scan_sector_deg: float = 5.0
     scan_max_age_s: float = 0.5
-    # Scan stop: never put the setpoint closer than scan_stop_m (along the
-    # direction of travel) to a live LiDAR return that lies within
-    # scan_stop_halfwidth_m of that line -- a last-line guard when the map is
-    # wrong (Gazebo annex5 grid run 142326, 2026-11-26: SLAM slipped 1.3 m in
-    # a long corridor, the plan later ran the drone head-on into a wall end
-    # at 551 s). Side walls of a centred 1 m corridor (0.46 m) don't count.
+    # Scan guard: the step from the drone to its setpoint may not take it
+    # closer than scan_stop_m to any live LiDAR return -- only the part of the
+    # step TOWARDS a return is cut, so a wall ahead stops the drone while a
+    # side wall only makes it slide along (and away from) it. A last-line
+    # guard when the map is wrong (Gazebo annex5 grid run 142326, 2026-11-26:
+    # SLAM slipped 1.3 m, the plan ran the drone head-on into a wall end).
+    # 2026-11-28: the old version cut the WHOLE step for any return within
+    # 0.30 m of the line of travel; 0.39 m from a side wall with a short,
+    # slightly angled carrot that froze the drone in the corridor for good
+    # (Gazebo annex5 grid run 162248: return stall at (14, 5)).
     scan_stop_m: float = 0.45
-    scan_stop_halfwidth_m: float = 0.30
     # Line of sight: the drone flies STRAIGHT at its setpoint, so the setpoint
     # must be reachable in a straight line that keeps this clearance (wall-cell
     # centre distance, like ExploreConfig.hard_clearance_m). Otherwise the
@@ -352,6 +356,30 @@ class PlanningGrid:
                 if not in_bounds(entry, x, y, cfg):
                     blocked[i] = 1
         self.blocked = blocked
+
+    def with_blocked(self, points: Sequence[Point], radius_m: float, keep: Optional[Point] = None,
+                     keep_radius_m: float = 0.0) -> "PlanningGrid":
+        """A copy with every cell within radius_m of `points` blocked (a spot
+        the drone could not get past), except within keep_radius_m of `keep`
+        (the drone itself, so its start cell stays usable)."""
+        out = copy.copy(self)
+        blocked = bytearray(self.blocked)
+        reach = math.ceil(radius_m / self.res)
+        for p in points:
+            c0 = self.cell(p)
+            for dr in range(-reach, reach + 1):
+                for dc in range(-reach, reach + 1):
+                    c = (c0[0] + dc, c0[1] + dr)
+                    if not self.inside(c):
+                        continue
+                    q = self.center(c)
+                    if math.hypot(q[0] - p[0], q[1] - p[1]) > radius_m:
+                        continue
+                    if keep is not None and math.hypot(q[0] - keep[0], q[1] - keep[1]) <= keep_radius_m:
+                        continue
+                    blocked[c[1] * self.width + c[0]] = 1
+        out.blocked = blocked
+        return out
 
     # -- geometry -----------------------------------------------------------------
     def cell(self, p: Point) -> Cell:
@@ -708,6 +736,13 @@ class PathFollower:
         self._dwell_until = None
         self._dwell_point = None
 
+    def point_ahead(self, pose: Point, distance: float) -> Optional[Point]:
+        """The point `distance` m further along the current path from pose."""
+        if len(self.path) < 2:
+            return None
+        i = min(self._index, len(self.path) - 2)
+        return _point_along(self.path, i, pose, distance)
+
     def _dwell(self, now: float, point: Point, seconds: float) -> bool:
         """Start (or continue) a pause at `point`; True while paused."""
         key = (round(point[0], 1), round(point[1], 1))
@@ -729,6 +764,21 @@ class PathFollower:
         self._progress.clear()
         self._progress.append((now, pose))
         return FollowCommand(self._dwell_point, self._yaw, False, False, 0.0)
+
+    def _path_clearance(self, pose: Point, distance: float, clear: Callable[[Point, Point], float]) -> float:
+        """Least wall clearance along the path itself, from pose's projection
+        to `distance` m further (sampled in 0.1 m legs)."""
+        worst = math.inf
+        prev = _point_along(self.path, self._index, pose, 0.0)
+        d = 0.0
+        while d < distance - 1e-9:
+            d = min(distance, d + 0.1)
+            q = _point_along(self.path, self._index, pose, d)
+            if q == prev:
+                break
+            worst = min(worst, clear(prev, q))
+            prev = q
+        return worst
 
     def step(self, now: float, pose: Point, yaw: float, walls: Sequence[Point],
              clear: Optional[Callable[[Point, Point], float]] = None) -> FollowCommand:
@@ -772,13 +822,20 @@ class PathFollower:
         corner = _next_corner(self.path, self._index, pose, c)
         if corner is not None:
             carrot = corner
-        if clear is not None and clear(pose, carrot) < c.los_clearance_m:
+        need = c.los_clearance_m
+        if clear is not None:
+            # never ask the straight line for more room than the path itself
+            # has: where the map's corridor is narrow (thick or doubled walls)
+            # the planned path runs at ~hard clearance, and a 0.36 m demand
+            # pulled the carrot back to ~0.13 m -- a crawl (annex5 run 162248)
+            need = min(need, self._path_clearance(pose, c.lookahead_m, clear) - 0.02)
+        if clear is not None and clear(pose, carrot) < need:
             # pull the carrot back along the path until it is in sight
             dist = min(c.lookahead_m, math.hypot(carrot[0] - pose[0], carrot[1] - pose[1]))
             while dist > c.los_min_carrot_m:
                 dist *= 0.7
                 carrot = _point_along(self.path, self._index, pose, dist)
-                if clear(pose, carrot) >= c.los_clearance_m:
+                if clear(pose, carrot) >= need:
                     break
         # wall repulsion (low-cost potential field from the mapped walls)
         px = py = 0.0
@@ -793,7 +850,7 @@ class PathFollower:
         if mag > c.repulsion_max_m:
             px, py = px * c.repulsion_max_m / mag, py * c.repulsion_max_m / mag
         target = (carrot[0] + px, carrot[1] + py)
-        if clear is not None and (px or py) and clear(pose, target) < c.los_clearance_m:
+        if clear is not None and (px or py) and clear(pose, target) < need:
             target = carrot  # the push itself would take it out of sight
         if c.yaw_mode != "hold" and math.hypot(carrot[0] - pose[0], carrot[1] - pose[1]) >= c.yaw_min_step_m:
             want = math.atan2(carrot[1] - pose[1], carrot[0] - pose[0])
@@ -828,6 +885,37 @@ def scan_sector_points(ranges: Sequence[float], angle_min: float, angle_incremen
         if s not in best or r < best[s][0]:
             best[s] = (r, a)
     return [(r * math.cos(a), r * math.sin(a)) for r, a in best.values()]
+
+
+def scan_slide(pose: Point, target: Point, points: Sequence[Point], keepout_m: float, passes: int = 2) -> Point:
+    """`target` with the part of the step pose -> target that would bring the
+    drone closer than keepout_m to any of `points` (map frame) removed. Only
+    the component towards a point is cut (never more than the step has), so
+    the step never gets longer: head-on it stops keepout_m short, along a
+    wall it keeps going and edges away from it."""
+    vx, vy = target[0] - pose[0], target[1] - pose[1]
+    if math.hypot(vx, vy) < 1e-6:
+        return target
+    pts = sorted(points, key=lambda q: (q[0] - pose[0]) ** 2 + (q[1] - pose[1]) ** 2)
+    for _ in range(passes):
+        changed = False
+        for qx, qy in pts:
+            wx, wy = qx - pose[0], qy - pose[1]
+            d = math.hypot(wx, wy)
+            if d < 1e-6 or d > keepout_m + math.hypot(vx, vy):
+                continue
+            if math.hypot(wx - vx, wy - vy) >= keepout_m - 1e-9:
+                continue  # the step's end stays clear of this point
+            nx, ny = wx / d, wy / d
+            toward = vx * nx + vy * ny
+            excess = toward - max(0.0, d - keepout_m)
+            if excess > 1e-9:
+                vx -= excess * nx
+                vy -= excess * ny
+                changed = True
+        if not changed:
+            break
+    return (pose[0] + vx, pose[1] + vy)
 
 
 def _dist_to_segment(p: Point, a: Point, b: Point) -> float:
@@ -918,7 +1006,7 @@ def _point_along(path: Sequence[Point], index: int, pose: Point, distance: float
 
 __all__ = [
     "Choice", "EntryPose", "ExploreConfig", "Explorer", "FollowCommand", "FollowConfig",
-    "PathFollower", "PlanningGrid", "WallMemory", "scan_sector_points", "normalize_grid", "path_length", "plan_path", "wrap",
+    "PathFollower", "PlanningGrid", "WallMemory", "scan_sector_points", "scan_slide", "normalize_grid", "path_length", "plan_path", "wrap",
 ]
 
 

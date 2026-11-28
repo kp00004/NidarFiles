@@ -76,18 +76,24 @@ CONFIG = MainConfig(
     low_battery_v=14.5,  # -> return to the entry
     critical_battery_v=14.0,  # -> land where it is (BATT_CRT_VOLT also lands)
     # AirMouse: 450 mm frame + 9 in props = ~680 mm tip to tip, ~720 mm with
-    # guards -> radius ~0.34-0.36 m. Hard 0.36 m: the centre of a 1 m corridor
-    # (~0.5 m from each wall, ~0.4 m if the map thickens a wall) stays open,
-    # a 0.6 m gap does not. Soft band to 0.6 m: paths keep to the middle
-    # (test_explore_logic.py: TestCorridors).
-    explore=ExploreConfig(hard_clearance_m=0.30, soft_clearance_m=0.60),  # 0.30 to wall-CELL centres ~ 0.35 to the wall face; real Cartographer maps (0.9 m free corridors, thick walls) need it (2026-11-25 replay)
+    # guards -> radius ~0.34-0.36 m. hard_clearance_m is measured to wall-CELL
+    # centres (a 0.1 m cell holds the wall face somewhere inside it), so 0.30
+    # is ~0.25-0.35 m to the face: LESS than the radius. It can't go higher:
+    # real Cartographer corridors are drawn 0.7-0.9 m wide (thick walls, a
+    # wall drawn twice by drifted submaps), and replaying the Gazebo annex5
+    # maps (runs 160131/162248, 2026-11-28) with 0.33 cut the reachable area
+    # from ~86 m2 to 19-62 m2 (0.38: nothing). The distance to the real wall
+    # is kept by the live LiDAR instead (FollowConfig: scan push + the
+    # scan_stop_m = 0.45 keep-out on every step). Soft band to 0.6 m: paths
+    # keep to the middle (test_explore_logic.py: TestCorridors).
+    explore=ExploreConfig(hard_clearance_m=0.30, soft_clearance_m=0.60),
     follow=FollowConfig(lookahead_m=0.5, yaw_mode="hold"),
 )
 
 # ArduPilot SITL in the Gazebo maze (2 m corridors). The sim drone is the iris
 # resized to AirMouse (sim/tools/make_sim_world.py: 450 mm, 9 in props, no
-# guards) -> radius ~0.34 m: same hard 0.36 / soft 0.6 m as the real drone, so
-# the Annexure 5 maze (--world annex5, 1 m corridors) is flyable.
+# guards) -> radius ~0.34 m: same clearances as the real drone, so the
+# Annexure 5 maze (--world annex5, 1 m corridors) is flyable.
 CONFIG_SIM = MainConfig(
     takeoff_altitude_m=1.0,
     cruise_speed_mps=0.5,
@@ -96,7 +102,7 @@ CONFIG_SIM = MainConfig(
     min_battery_voltage_v=14.7,  # SITL battery is set to 4S in sim/params/nidar_sitl.parm
     low_battery_v=14.5,
     critical_battery_v=14.0,
-    explore=ExploreConfig(hard_clearance_m=0.30, soft_clearance_m=0.60),  # 0.30 to wall-CELL centres ~ 0.35 to the wall face; real Cartographer maps (0.9 m free corridors, thick walls) need it (2026-11-25 replay)
+    explore=ExploreConfig(hard_clearance_m=0.30, soft_clearance_m=0.60),  # as CONFIG (see there): wall distance comes from the live scan
     follow=FollowConfig(lookahead_m=0.6, yaw_mode="hold"),
     # Gazebo in WSL can run well below real time (software rendering of the
     # LiDAR): the mission clock is sim time (_mission_now below), but message ages

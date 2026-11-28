@@ -351,7 +351,7 @@ def test_scan_stop_shortens_a_step_into_a_wall():
     seen = Perception(scan_points=((0.7, 0.0), (0.7, 0.1), (0.0, 0.46), (0.3, -0.46)), scan_age_s=0.1)
     tx, ty = m._scan_stop(seen, 0.0, 0.0, 0.0, (0.6, 0.0))
     assert abs(tx - 0.25) < 1e-9 and ty == 0.0
-    # sideways step along the corridor: the side walls don't stop it
+    # no step: nothing to cut
     assert m._scan_stop(seen, 0.0, 0.0, 0.0, (0.0, -0.0)) == (0.0, -0.0)
     t = m._scan_stop(Perception(scan_points=((0.0, 0.46),), scan_age_s=0.1), 0.0, 0.0, 0.0, (0.6, 0.0))
     assert t == (0.6, 0.0)
@@ -360,3 +360,81 @@ def test_scan_stop_shortens_a_step_into_a_wall():
     assert abs(t[1] - 1.25) < 1e-9
     # stale scan: no change
     assert m._scan_stop(Perception(scan_points=((0.7, 0.0),), scan_age_s=3.0), 0, 0, 0, (0.6, 0.0)) == (0.6, 0.0)
+
+
+def pillar_room():
+    """8 m room (origin -4, -4), a 1 x 2.4 m pillar east of the entry: two
+    ways round it, north and south."""
+    size = 80
+    data = []
+    for r in range(size):
+        y = -4.0 + (r + 0.5) * 0.1
+        for c in range(size):
+            x = -4.0 + (c + 0.5) * 0.1
+            wall = r in (0, size - 1) or c in (0, size - 1) or (1.6 <= x <= 2.6 and -1.2 <= y <= 1.2)
+            data.append(100 if wall else 0)
+    return {"info": {"resolution": 0.1, "width": size, "height": size,
+                     "origin": {"position": {"x": -4.0, "y": -4.0}}}, "data": data}
+
+
+def _returning_from(grid, pos, cfg):
+    m = MainMission(cfg)
+    sn = lambda **kw: snap(**kw)  # noqa: E731
+    m.start(0, sn(), seen(grid=grid))
+    m.tick(0.5, sn(mode=GUIDED), seen(grid=grid))
+    m.on_result(1.0, "arm", True, "ok")
+    m.on_result(1.1, "takeoff", True, "ok")
+    m.tick(3.0, snap(mode=GUIDED, armed=True, pos=(0, 0, 0.95)), seen(grid=grid))
+    assert m.state == EXPLORING
+    t = 3.0 + cfg.explore_budget_s + 1
+    m.tick(t, flying(pos=(pos[0], pos[1], 1.0)), seen(pose=(pos[0], pos[1], 0.0), grid=grid))
+    assert m.state == RETURNING
+    return m, t
+
+
+class TestReturnStall:
+    """Gazebo annex5 grid run 162248: the way home froze beside a wall for
+    150 s, replanning the same path each time."""
+
+    def test_blocked_return_tries_the_other_way_round(self):
+        grid = pillar_room()
+        m, t = _returning_from(grid, (3.4, 0.0), CFG)
+        pose = (3.4, 0.0, 0.0)
+        first = None
+        for _ in range(400):  # the drone never moves (blocked)
+            t += 0.1
+            m.tick(t, flying(pos=(3.4, 0.0, 1.0)), seen(pose=pose, grid=grid))
+            if first is None and m._follower.path:
+                first = [p[1] for p in m._follower.path]
+            if "another route" in m.detail:
+                break
+        assert "another route" in m.detail, m.detail
+        assert m.state == RETURNING
+        side = lambda ys: max(ys, key=abs)  # noqa: E731
+        now = [p[1] for p in m._follower.path]
+        assert side(first) * side(now) < 0  # round the pillar the other way
+        assert m._return_avoid  # the blocked spot is remembered for the next replans
+        m.tick(t + CFG.replan_period_s + 0.1, flying(pos=(3.4, 0.0, 1.0)), seen(pose=pose, grid=grid))
+        assert side([p[1] for p in m._follower.path]) == pytest.approx(side(now), abs=0.6)
+
+    def test_progress_is_not_a_stall(self):
+        grid = pillar_room()
+        m, t = _returning_from(grid, (3.4, 0.0), CFG)
+        assert not m._return_stalled(t, 6.0)
+        assert not m._return_stalled(t + 15, 5.0)
+        assert not m._return_stalled(t + 30, 4.4)  # 0.6 m better: progress
+        assert not m._return_stalled(t + 45, 4.3)
+        assert m._return_stalled(t + 50.5, 4.2)  # < 0.5 m in 20 s
+
+    def test_no_way_home_at_all_still_lands_after_the_return_timeout(self):
+        grid = pillar_room()
+        cfg = replace(CFG, return_timeout_s=60.0)
+        m, t = _returning_from(grid, (3.4, 0.0), cfg)
+        t_end = t + 200
+        while t < t_end and m.state == RETURNING:
+            t += 0.25
+            m.tick(t, flying(pos=(3.4, 0.0, 1.0)), seen(pose=(3.4, 0.0, 0.0), grid=grid))
+        assert m.state == LANDING
+        assert "too long" in m.detail
+        assert m._return_reroutes == cfg.return_max_reroutes
+        assert t < 3.0 + cfg.explore_budget_s + 1 + cfg.return_timeout_s + 1
