@@ -15,7 +15,7 @@
 # Usage:
 #   scripts/sim/run_scored.sh --world annex5
 #   scripts/sim/run_scored.sh --world nidar_sim --external-gcs http://127.0.0.1:8000
-#   options: --settle S (default 60)  --timeout S (default 2400)  --keep (leave the sim running)
+#   options: --settle S (default 60)  --timeout S (default 4500)  --keep (leave the sim running)
 set -uo pipefail
 [ "$(id -u)" -eq 0 ] && { echo "ERROR: run as your normal user, not with sudo." >&2; exit 1; }
 
@@ -24,7 +24,7 @@ SIM_HOME="${NIDAR_SIM_HOME:-$HOME/nidar_sim}"
 GCS_VENV="${NIDAR_GCS_VENV:-$SIM_HOME/gcs_venv}"
 WORLD=nidar_sim
 SETTLE_S=60
-TIMEOUT_S=2400  # WALL seconds: Gazebo in WSL runs at ~0.6x real time (a 740 s flight took 1200 s)
+TIMEOUT_S=4500  # WALL seconds: Gazebo in WSL runs at ~0.6x real time (a 740 s flight took 1200 s); flights now use up to 30 sim min
 GCS_URL=""
 KEEP=false
 while [ $# -gt 0 ]; do

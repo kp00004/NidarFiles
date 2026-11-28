@@ -65,19 +65,21 @@ from nidar_autonomy.topics import (  # noqa: E402
 # TODO(hardware): review every REAL value in the test space before the first
 # flight (README section 7.5): altitude inside the rangefinder's range and
 # well below the net; hard_clearance_m >= the drone's real radius with guards;
-# battery limits for the flight pack. Start with a short explore budget.
+# battery limits for the flight pack. Start with a short flight_limit_s.
 # ---------------------------------------------------------------------------
 CONFIG = MainConfig(
     takeoff_altitude_m=1.0,
     cruise_speed_mps=0.3,
-    explore_budget_s=600.0,  # 10 min exploring, so return + land fit the 15 min bonus
-    # PROPOSED (kp 2026-11-28: completing the mission inside the 30 min hard
-    # limit matters more than the 15 min bonus): explore_budget_s=900 and
-    # return_timeout_s=420 -> worst case ~1 + 15 + 7 + ~1.5 land = 24.5 min
-    # (or 12 min exploring like the sim: ~80 %+ coverage is enough).
-    # NOT set yet: needs the real pack's endurance first (hover a full pack on
-    # the bench/tether; assumption 4S ~5 Ah gives > 25 min at AirMouse's
-    # weight -- unverified). low_battery_v still sends it home whatever the clock.
+    # Dynamic turn-back (main_mission_logic.MainConfig: flight_limit_s ...):
+    # explore while time_left - 150 s > 1.5 x (A* path home / 0.15 m/s + 30 s).
+    # FLAG for kp: flight_limit_s = 1500 (25 min, not the rulebook's 30) until
+    # a full pack has been hovered on the bench/tether -- it must stay below
+    # the measured endurance minus a reserve (assumption: 4S ~5 Ah, > 25 min
+    # at AirMouse's weight -- UNVERIFIED). return_speed_mps 0.15 = half the
+    # 0.3 m/s cruise (the sim's return averaged ~half of cruise). The 14.5 V
+    # low-battery return and 14.0 V landing stay hard failsafes on top.
+    flight_limit_s=1500.0,
+    return_speed_mps=0.15,
     geofence_m=20.0,
     min_battery_voltage_v=14.7,  # 4S at rest (= BATT_ARM_VOLT)
     low_battery_v=14.5,  # -> return to the entry
@@ -104,15 +106,15 @@ CONFIG = MainConfig(
 CONFIG_SIM = MainConfig(
     takeoff_altitude_m=1.0,
     cruise_speed_mps=0.5,
-    # Success = ~80 %+ of the maze seen AND home + landed at the entry, no
-    # contact, inside the 30 min hard limit (kp 2026-11-28: the 15 min bonus
-    # and full coverage are not the goal; getting home reliably is). Gazebo
-    # annex5 runs reach 85-90 % seen by ~10 min, and a longer flight means
-    # more SLAM drift on the way home, so: 12 min exploring + up to 7 min home
-    # + ~1 min take-off + ~1.5 min landing = ~21.5 min worst case. SITL's
-    # battery does not drain (no SIM_BATT_CAP_AH), so time is the only limit.
-    explore_budget_s=720.0,
-    return_timeout_s=420.0,
+    # Use the rulebook's 30 min to map as much as possible but ALWAYS get
+    # home (kp 2026-11-28): no fixed explore budget, dynamic turn-back --
+    # explore while time_left - 150 s > 1.5 x (A* path home / 0.25 m/s + 30 s);
+    # the return deadline scales with that estimate and never passes 30 min
+    # minus 60 s. 0.25 m/s = about half the 0.5 m/s cruise: corners, the scan
+    # guard and pauses (Gazebo annex5 returns). SITL's battery does not drain
+    # (no SIM_BATT_CAP_AH), so time is the only limit in the sim.
+    flight_limit_s=1800.0,
+    return_speed_mps=0.25,
     geofence_m=25.0,  # Annexure 5 maze: its far corner is ~21.2 m from the entry
     min_battery_voltage_v=14.7,  # SITL battery is set to 4S in sim/params/nidar_sitl.parm
     low_battery_v=14.5,
@@ -193,7 +195,7 @@ class MainMissionNode(Node):
         kind = "SIM (ArduPilot SITL)" if sim else "REAL FLIGHT"
         self.get_logger().warning(
             f"[{_now()}] {self._mission_id} ready ({kind}): takeoff {self._config.takeoff_altitude_m} m, "
-            f"explore up to {self._config.explore_budget_s:.0f} s; waiting for radio START"
+            f"flight limit {self._config.flight_limit_s} s (dynamic turn-back), explore budget {self._config.explore_budget_s} s; waiting for radio START"
         )
 
     # -- inputs -------------------------------------------------------------

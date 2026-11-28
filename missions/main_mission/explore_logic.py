@@ -1298,3 +1298,53 @@ class GridExplorer:
         goal = self.lattice.centre(target)
         self.goal = goal
         return Choice(goal=goal, path=merged, frontier_count=len(cands), dwell_at=junctions)
+
+
+class GridThenFrontierExplorer:
+    """Grid mode with a safety net: when the 1 m grid sees nothing left
+    (GridExplorer.choose -> None) the frontier Explorer is asked too, and only
+    when both have nothing is the map 'complete'. The grid's edge test can be
+    fooled by a drifted/doubled wall and close every way on (Gazebo annex5
+    grid runs 153100 and 20261128_152646: 'map complete' at 29 % and 63 % seen
+    with frontiers left)."""
+
+    def __init__(self, cfg: ExploreConfig) -> None:
+        self.grid = GridExplorer(cfg)
+        self.frontier = Explorer(cfg)
+        self.active = self.grid
+        self.fallbacks = 0  # choices the frontier explorer made
+
+    @property
+    def goal(self) -> Optional[Point]:
+        return self.active.goal
+
+    @goal.setter
+    def goal(self, value: Optional[Point]) -> None:
+        self.grid.goal = value
+        self.frontier.goal = value
+
+    @property
+    def frontier_count(self) -> int:
+        return self.active.frontier_count
+
+    def record_pose(self, x: float, y: float) -> None:
+        self.grid.record_pose(x, y)
+        self.frontier.record_pose(x, y)
+
+    def arrived(self, goal: Point) -> None:
+        self.active.arrived(goal)
+
+    def fail(self, goal: Point) -> None:
+        self.active.fail(goal)
+
+    def choose(self, grid_dict: dict, pose: Point, entry: EntryPose, grid: Optional[PlanningGrid] = None) -> Optional[Choice]:
+        choice = self.grid.choose(grid_dict, pose, entry, grid)
+        if choice is not None:
+            self.active = self.grid
+            self.frontier.goal = None
+            return choice
+        choice = self.frontier.choose(grid_dict, pose, entry, grid)
+        if choice is not None:
+            self.active = self.frontier
+            self.fallbacks += 1
+        return choice
