@@ -4,31 +4,14 @@ import {
   COLOR_DRONE,
   COLOR_GRID_WALL,
   COLOR_OCCUPIED,
+  COLOR_PATH,
   COLOR_TRAIL,
   COLOR_TRAIL_START,
+  COLOR_UNKNOWN,
   MAP_OCCUPIED_MIN,
   renderOccupancyMapCanvas,
-  rotatedBounds,
 } from "./mapRender";
 import type { ArenaGrid, MapResponse } from "./types";
-
-describe("rotatedBounds", () => {
-  it("is the drawing itself when not turned", () => {
-    expect(rotatedBounds(300, 200, 0)).toEqual({ width: 300, height: 200 });
-  });
-
-  it("swaps width and height at 90 degrees", () => {
-    expect(rotatedBounds(300, 200, Math.PI / 2)).toEqual({ width: 200, height: 300 });
-  });
-
-  it("grows a little for a few degrees, enough to hold every corner", () => {
-    const t = (3 * Math.PI) / 180;
-    const b = rotatedBounds(400, 600, t);
-    expect(b.width).toBe(Math.ceil(400 * Math.cos(t) + 600 * Math.sin(t)));
-    expect(b.height).toBe(Math.ceil(400 * Math.sin(t) + 600 * Math.cos(t)));
-    expect(rotatedBounds(400, 600, -t)).toEqual(b);
-  });
-});
 
 // jsdom has no 2D canvas: a fake context that keeps the current transform
 // (scale/translate/rotate, as a canvas does) and records every fill and
@@ -154,13 +137,9 @@ describe("renderOccupancyMapCanvas", () => {
     expect(span(wall).short).toBeGreaterThan(1); // still tilted with the map
   });
 
-  it.each([12, -7, 33])("squares a %s deg arena grid to the screen and keeps it on the map", (deg) => {
+  it.each([12, -7, -20.7, 33])("squares a %s deg arena grid to the screen and draws the map axis-aligned", (deg) => {
     const arena = arenaAt(deg);
     const map = floor();
-    // a map wall cell right under one grid corner: after the turn the grid
-    // must still sit on the map's walls, not just be square
-    const [cx, cy] = cornerToMap(arena, 1, 1);
-    map.data![Math.floor(cy / 0.1) * 60 + Math.floor(cx / 0.1)] = 100;
     const { canvas, fills, lines } = fakeCanvas();
     renderOccupancyMapCanvas(canvas, { map, cellPx: 4, arena });
 
@@ -171,30 +150,90 @@ describe("renderOccupancyMapCanvas", () => {
       expect(span(l).long).toBeCloseTo(40, 6); // 1 m = 10 cells x 4 px
     }
 
-    // the whole turned map fits the (larger) canvas
+    // no tilted canvas: every map fill is a screen-aligned rectangle, and
+    // nothing paints unknown space
+    expect(fills.length).toBeGreaterThan(0);
+    for (const f of fills) {
+      const [p0, p1, p2, p3] = f.corners;
+      expect(p0[1]).toBe(p1[1]);
+      expect(p1[0]).toBe(p2[0]);
+      expect(p2[1]).toBe(p3[1]);
+    }
+    expect(fills.some((f) => f.style === COLOR_UNKNOWN)).toBe(false);
+
+    // everything fits the canvas
     const w = parseFloat(canvas.style.width);
     const h = parseFloat(canvas.style.height);
-    expect(w).toBeGreaterThan(240);
-    const pts = fills.flatMap((f) => f.corners);
+    const pts = [...fills.flatMap((f) => f.corners), ...grid.flatMap((l) => [l.from, l.to])];
     expect(Math.min(...pts.map((p) => p[0]))).toBeGreaterThan(-1);
     expect(Math.max(...pts.map((p) => p[0]))).toBeLessThan(w + 1);
     expect(Math.min(...pts.map((p) => p[1]))).toBeGreaterThan(-1);
     expect(Math.max(...pts.map((p) => p[1]))).toBeLessThan(h + 1);
+  });
 
-    // the map's wall cell holds that grid corner on screen
-    const cell = fills.find((f) => f.style === COLOR_OCCUPIED)!;
-    const xs = cell.corners.map((p) => p[0]);
-    const ys = cell.corners.map((p) => p[1]);
-    const inside = ([x, y]: Pt) =>
-      x >= Math.min(...xs) - 1e-6 && x <= Math.max(...xs) + 1e-6 && y >= Math.min(...ys) - 1e-6 && y <= Math.max(...ys) + 1e-6;
-    expect(grid.flatMap((l) => [l.from, l.to]).some(inside)).toBe(true);
+  // 15 m x 15 m radio map (0.25 m cells) of free floor, origin (-5, -5), with
+  // a straight arena wall along the grid line v = offset_v + 1 + 3 (row 3's
+  // south edge), u from 2 to 9 m -- a diagonal staircase of map cells.
+  function staircaseWall(deg: number): { map: MapResponse; arena: ArenaGrid } {
+    const arena = arenaAt(deg);
+    const t = (deg * Math.PI) / 180;
+    const n = 60;
+    const map: MapResponse = { resolution: 0.25, width: n, height: n, data: new Array(n * n).fill(0), origin_x: -5, origin_y: -5 };
+    const lineV = arena.offset_v + arena.entry_v + 3;
+    for (let r = 0; r < n; r++) {
+      for (let c = 0; c < n; c++) {
+        const x = -5 + (c + 0.5) * 0.25;
+        const y = -5 + (r + 0.5) * 0.25;
+        const u = x * Math.cos(t) + y * Math.sin(t);
+        const v = -x * Math.sin(t) + y * Math.cos(t);
+        // the cells Cartographer marks: those within ~half a cell of the wall
+        if (u > 2 && u < 9 && Math.abs(v - lineV) < 0.17) map.data![r * n + c] = 100;
+      }
+    }
+    return { map, arena };
+  }
+
+  it.each([-20.7, 12, 33])("draws a staircase wall of a %s deg map as one straight band on its grid line", (deg) => {
+    const { map, arena } = staircaseWall(deg);
+    const { canvas, fills, lines } = fakeCanvas();
+    renderOccupancyMapCanvas(canvas, { map, cellPx: 4, arena, originX: -5, originY: -5 });
+    const walls = fills.filter((f) => f.style === COLOR_OCCUPIED);
+    expect(walls.length).toBeGreaterThan(0);
+    const ys = walls.flatMap((f) => f.corners.map((p) => p[1]));
+    // one band: at most 0.25 m (two 0.125 m raster rows = 4 px) thick
+    expect(Math.max(...ys) - Math.min(...ys)).toBeLessThanOrEqual(4 + 1e-6);
+    // ...on the arena grid line the map wall lies along (the same 1 m grid
+    // the orange edges are drawn on)
+    const rowLines = [
+      ...new Set(lines.filter((l) => l.style === COLOR_GRID_WALL && Math.abs(l.from[1] - l.to[1]) < 1e-6).map((l) => Math.round(l.from[1] * 1e6) / 1e6)),
+    ].sort((p, q) => q - p); // bottom (row 0's south edge) first
+    expect(rowLines).toHaveLength(5);
+    const gridY = rowLines[3];
+    const mid = (Math.max(...ys) + Math.min(...ys)) / 2;
+    expect(Math.abs(mid - gridY)).toBeLessThanOrEqual(2.5); // within ~1 raster cell (0.125 m = 2 px at 16 px/m)
+    // and as long as the wall (7 m = 112 px at 16 px/m), give or take a map cell (4 px)
+    const xs = walls.flatMap((f) => f.corners.map((p) => p[0]));
+    expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThanOrEqual(112 - 8);
+    expect(Math.max(...xs) - Math.min(...xs)).toBeLessThanOrEqual(112 + 8);
+  });
+
+  it("only sizes the canvas to what is known, not the whole turned map", () => {
+    const arena = arenaAt(-20.7);
+    const n = 100; // 25 m map, all unknown but the take-off area
+    const map: MapResponse = { resolution: 0.25, width: n, height: n, data: new Array(n * n).fill(-1), origin_x: -12.5, origin_y: -12.5 };
+    for (let r = 46; r < 58; r++) for (let c = 46; c < 58; c++) map.data![r * n + c] = 0;
+    const { canvas } = fakeCanvas();
+    renderOccupancyMapCanvas(canvas, { map, cellPx: 4, arena, originX: -12.5, originY: -12.5 });
+    // 4 x 4 m grid + 3 m floor patch + padding, at 16 px/m -- not 25+ m
+    expect(parseFloat(canvas.style.width)).toBeLessThan(10 * 16);
+    expect(parseFloat(canvas.style.height)).toBeLessThan(10 * 16);
   });
 });
 
 describe("flown-path trail", () => {
   const near = (a: Pt, b: Pt) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-6;
 
-  it.each([0, 12, -7])("draws the trail in the drone marker's frame (arena %s deg), ending on the marker", (deg) => {
+  it.each([0, 12, -7, -20.7, 33, 45])("draws the trail in the drone marker's frame (arena %s deg), ending on the marker", (deg) => {
     const map = floor();
     const trail = [
       { x: 1, y: 1 },
@@ -218,6 +257,41 @@ describe("flown-path trail", () => {
     // 1 m east of start = 10 cells x 4 px away on screen, whatever the turn
     const d = Math.hypot(line.pts[1][0] - line.pts[0][0], line.pts[1][1] - line.pts[0][1]);
     expect(d).toBeCloseTo(Math.hypot(1, 0.5) * 40, 6);
+  });
+
+  it.each([12, -7, -20.7, 33, 45])("keeps drone, planned path, trail and grid on the same spot (arena %s deg)", (deg) => {
+    const arena = arenaAt(deg);
+    const map = floor();
+    const centre = cornerToMap(arena, 2.5, 1.5); // middle of grid cell (2, 1)
+    const corner = cornerToMap(arena, 3, 3); // a grid line crossing
+    const { canvas, strokes, arcs, lines } = fakeCanvas();
+    renderOccupancyMapCanvas(canvas, {
+      map,
+      cellPx: 4,
+      arena,
+      dronePosition: { x: centre[0], y: centre[1] },
+      trail: [{ x: corner[0], y: corner[1] }, { x: centre[0], y: centre[1] }],
+      path: { points: [{ x: centre[0], y: centre[1] }, { x: corner[0], y: corner[1] }] } as never,
+    });
+    // grid line positions on screen (square to it): x of vertical, y of horizontal lines
+    const grid = lines.filter((l) => l.style === COLOR_GRID_WALL);
+    const xs = [...new Set(grid.filter((l) => Math.abs(l.from[0] - l.to[0]) < 1e-6).map((l) => Math.round(l.from[0] * 1e6) / 1e6))].sort((a, b) => a - b);
+    const ys = [...new Set(grid.filter((l) => Math.abs(l.from[1] - l.to[1]) < 1e-6).map((l) => Math.round(l.from[1] * 1e6) / 1e6))].sort((a, b) => b - a);
+    expect(xs).toHaveLength(5);
+    expect(ys).toHaveLength(5);
+    const cellPx = xs[1] - xs[0];
+    const marker = arcs.find((a) => a.fill === COLOR_DRONE)!;
+    expect(marker.center[0]).toBeCloseTo(xs[2] + cellPx / 2, 6);
+    expect(marker.center[1]).toBeCloseTo(ys[1] - cellPx / 2, 6);
+    const trail = strokes.find((st) => st.style === COLOR_TRAIL)!;
+    // (the dashed drone-cell outline shares the path colour: 4+ points)
+    const path = strokes.find((st) => st.style === COLOR_PATH && st.pts.length === 2)!;
+    for (const pt of [trail.pts[0], path.pts[1]]) {
+      expect(pt[0]).toBeCloseTo(xs[3], 6);
+      expect(pt[1]).toBeCloseTo(ys[3], 6);
+    }
+    expect(near(trail.pts[1], marker.center)).toBe(true);
+    expect(near(path.pts[0], marker.center)).toBe(true);
   });
 
   it("is drawn before (under) the drone marker", () => {

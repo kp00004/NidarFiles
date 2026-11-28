@@ -409,6 +409,15 @@ export interface AltitudeResponse {
   range?: Array<[number, number]>;
 }
 
+/** GET /api/track: every SLAM position (map frame, m, oldest first) since the
+ * last mission START; run_key = "start:<nonce>" of that START (null before any). */
+export interface TrackResponse {
+  available: boolean;
+  run_key: string | null;
+  points: Array<[number, number]>;
+  min_spacing_m: number | null;
+}
+
 export interface LidarResponse {
   available: boolean;
   age_s: number | null;

@@ -38,7 +38,7 @@ from __future__ import annotations
 import copy
 import math
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from nidar_autonomy.exploration_policy import (
@@ -217,7 +217,11 @@ class FollowConfig:
     # 0.30 m of the line of travel; 0.39 m from a side wall with a short,
     # slightly angled carrot that froze the drone in the corridor for good
     # (Gazebo annex5 grid run 162248: return stall at (14, 5)).
-    scan_stop_m: float = 0.45
+    # 0.40, not 0.45 (2026-11-29): a 1 m corridor leaves ~0.46 m each side,
+    # so 0.45 cut the step at every centimetre off-centre and the average
+    # speed fell from 0.37 to 0.21 m/s (annex5 runs 160131 vs 165033); 0.40
+    # still keeps the 0.34 m prop radius plus 6 cm.
+    scan_stop_m: float = 0.40
     # Line of sight: the drone flies STRAIGHT at its setpoint, so the setpoint
     # must be reachable in a straight line that keeps this clearance (wall-cell
     # centre distance, like ExploreConfig.hard_clearance_m). Otherwise the
@@ -486,6 +490,34 @@ class PlanningGrid:
         out.blocked = blocked
         return out
 
+    def with_trail(self, trail: Sequence[Point], radius_m: float) -> "PlanningGrid":
+        """A copy where every cell within radius_m of the flown track `trail`
+        (consecutive points joined) is traversable: the drone has been there,
+        so a wall the map now draws across it is a map artefact (drift, a
+        wall drawn twice) -- Gazebo annex5 run 20261128_204733 found 'no path
+        back to the entry' 1 m from the entry column it had flown up."""
+        out = copy.copy(self)
+        blocked = bytearray(self.blocked)
+        reach = math.ceil(radius_m / self.res)
+        step = self.res / 2
+        for a, b in zip(trail, trail[1:] if len(trail) > 1 else trail):
+            n = max(1, math.ceil(math.hypot(b[0] - a[0], b[1] - a[1]) / step))
+            for k in range(n + 1):
+                p = (a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n)
+                c0 = self.cell(p)
+                for dr in range(-reach, reach + 1):
+                    for dc in range(-reach, reach + 1):
+                        c = (c0[0] + dc, c0[1] + dr)
+                        if self.inside(c):
+                            q = self.center(c)
+                            i = c[1] * self.width + c[0]
+                            # a wall the map shows NOW stays: freeing it let
+                            # A* cut a wall corner the track passed close to
+                            if not self.occupied[i] and math.hypot(q[0] - p[0], q[1] - p[1]) <= radius_m:
+                                blocked[i] = 0
+        out.blocked = blocked
+        return out
+
     # -- geometry -----------------------------------------------------------------
     def cell(self, p: Point) -> Cell:
         return (math.floor((p[0] - self.origin[0]) / self.res), math.floor((p[1] - self.origin[1]) / self.res))
@@ -574,6 +606,31 @@ class PlanningGrid:
                 seen[nxt] = None
                 queue.append(nxt)
         return seen
+
+    def distances_from(self, p: Point, snap_m: float) -> Dict[Cell, float]:
+        """reachable_from with the flying distance (m) to every cell
+        (Dijkstra with A*'s moves, no clearance cost)."""
+        s = self.nearest_free(p, snap_m)
+        if s is None:
+            return {}
+        start = self.cell(s)
+        dist: Dict[Cell, float] = {start: math.hypot(s[0] - p[0], s[1] - p[1])}
+        heap = [(dist[start], start)]
+        while heap:
+            d, cur = heapq.heappop(heap)
+            if d > dist.get(cur, math.inf):
+                continue
+            for dc, dr, step in _MOVES:
+                nxt = (cur[0] + dc, cur[1] + dr)
+                if not self.free(nxt):
+                    continue
+                if dc and dr and not (self.free((cur[0] + dc, cur[1])) and self.free((cur[0], cur[1] + dr))):
+                    continue
+                nd = d + step * self.res
+                if nd < dist.get(nxt, math.inf):
+                    dist[nxt] = nd
+                    heapq.heappush(heap, (nd, nxt))
+        return dist
 
     def wall_points_near(self, p: Point, radius_m: float) -> List[Point]:
         """Centres of occupied (not merely inflated) cells within radius."""
@@ -738,6 +795,43 @@ class Explorer:
         near = sum(1 for fx, fy in self.failed_at if math.hypot(x - fx, y - fy) < c.failed_area_radius_m)
         return near >= c.failed_area_max
 
+    def _by_path_distance(self, scored, grid: PlanningGrid, dist: Dict[Cell, float], pose: Point):
+        """Re-cost each target with the flying distance to the reachable cell
+        nearest it (within approach_radius_m) instead of the straight line;
+        unreachable ones keep their cost + a large penalty (tried last)."""
+        c = self.cfg
+        reach = math.ceil(c.approach_radius_m / grid.res)
+        out = []
+        for t in scored:
+            c0 = grid.cell((t.x, t.y))
+            best = None
+            for dr in range(-reach, reach + 1, 2):
+                for dc in range(-reach, reach + 1, 2):
+                    k = (c0[0] + dc, c0[1] + dr)
+                    if k in dist:
+                        q = grid.center(k)
+                        off = math.hypot(q[0] - t.x, q[1] - t.y)
+                        if off <= c.approach_radius_m:
+                            v = dist[k] + off
+                            if best is None or v < best:
+                                best = v
+            if best is None:
+                out.append(replace(t, cost=t.cost + 1000.0))
+                continue
+            out.append(replace(t, cost=t.cost - t.distance + best, distance=best))
+        out.sort(key=lambda t: t.cost)
+        return out
+
+    def forgive(self) -> None:
+        """Forget failures and 'already looked at' goals: a second chance
+        before the map is called complete. Strikes piled up on frontiers that
+        were only unreachable for a while and the mission went home at 30 %
+        seen with three good frontiers left (Gazebo annex5 run 20261128_213442)."""
+        self.blacklist.clear()
+        self.reached.clear()
+        self.failed_at.clear()
+        self.goal = None
+
     def choose(self, grid_dict: dict, pose: Point, entry: EntryPose, grid: Optional[PlanningGrid] = None) -> Optional[Choice]:
         """Best reachable frontier and the path to it, or None (= nothing
         reachable left to explore right now)."""
@@ -758,10 +852,15 @@ class Explorer:
             hysteresis_bonus=c.hysteresis_bonus, visit_cell_size=c.visit_cell_m,
             visit_weight=c.visit_weight, visit_radius=c.visit_radius_m, max_failures=c.max_failures,
         )
+        # Rank by FLYING distance, not straight-line: in a maze a frontier
+        # 2 m away through a wall can be 12 m round, and as the drone moved
+        # the straight-line order flipped -- it ping-ponged between two goals
+        # for minutes (Gazebo annex5 run 20261128_211327, 2026-11-29).
+        reachable = grid.distances_from(pose, c.snap_radius_m)
+        scored = self._by_path_distance(scored, grid, reachable, pose)
         # local-first (apply_sweep_radius), the far ones only as fallbacks
         near = apply_sweep_radius(scored, c.sweep_radius_m)
         scored = near + [t for t in scored if t not in near]
-        reachable = grid.reachable_from(pose, c.snap_radius_m)
         kept = self._keep_goal(grid, reachable, frontiers, pose)
         tried = unreachable = 0
         seen = set()
@@ -775,11 +874,11 @@ class Explorer:
             goal = (target.x, target.y)
             approach = _nearest_reachable(grid, reachable, goal, c.approach_radius_m)
             if approach is None:
-                # no reachable cell can see it (e.g. the hall beyond the
-                # arena's outer wall): cheap to rule out, so it does not use
-                # up one of the max_goal_attempts path plans
+                # unreachable NOW (map not sure yet / drift, or the hall beyond
+                # the arena's outer wall): skip this round, no strike (F5
+                # 20261128_213442), and it does not use up one of the
+                # max_goal_attempts path plans (maze_bench 2026-11-29)
                 unreachable += 1
-                record_failure(self.blacklist, goal[0], goal[1])
                 continue
             tried += 1
             if math.hypot(approach[0] - pose[0], approach[1] - pose[1]) < c.min_goal_distance_m:
@@ -788,7 +887,7 @@ class Explorer:
                 continue
             path = plan_path(grid, pose, approach, c.snap_radius_m)
             if path is None or len(path) < 2:
-                record_failure(self.blacklist, goal[0], goal[1])
+                # unreachable NOW (map not sure yet / drift): skip this round, no strike (F5 20261128_213442)
                 continue
             if kept is not None and path_length(path) + c.goal_switch_margin_m > path_length(kept.path):
                 return self._commit(kept)  # not clearly shorter: stay with the current goal
@@ -897,6 +996,7 @@ class PathFollower:
         self.cfg = cfg
         self.path: List[Point] = []
         self._index = 0
+        self._pauses = True
         self._yaw: Optional[float] = None
         self._yaw_at: Optional[float] = None
         self._progress: deque = deque()
@@ -905,13 +1005,15 @@ class PathFollower:
         self._dwell_until: Optional[float] = None
         self._dwell_point: Optional[Point] = None
 
-    def set_path(self, path: Sequence[Point], now: float, dwell_at: Optional[Sequence[Point]] = None) -> None:
+    def set_path(self, path: Sequence[Point], now: float, dwell_at: Optional[Sequence[Point]] = None,
+                 pauses: bool = True) -> None:
         """New or replanned path. The stuck window is NOT reset here: a
         replan every few seconds must not hide that the drone isn't moving
         (only clear() resets it). `dwell_at`: extra points to pause at."""
         self.path = list(path)
         self._index = 0
         self._dwell_at = list(dwell_at or [])
+        self._pauses = pauses  # False: no scan pauses (the way home: nothing left to look at)
         if not self._progress:
             self._progress.append((now, self.path[0]))
 
@@ -997,11 +1099,11 @@ class PathFollower:
             + path_length(self.path[self._index + 1:])
         )
         if to_end <= c.goal_tolerance_m:
-            if self._dwell(now, end, c.goal_dwell_s):
+            if self._pauses and self._dwell(now, end, c.goal_dwell_s):
                 return self._hold(now, pose)
             return FollowCommand(end, self._yaw, True, False, 0.0)
         # pauses at sharp corners / given points the drone has just reached
-        if c.corner_dwell_s > 0:
+        if c.corner_dwell_s > 0 and self._pauses:
             for v in self._dwell_at + _sharp_corners(self.path, c):
                 if math.hypot(v[0] - pose[0], v[1] - pose[1]) <= c.dwell_reach_m and self._dwell(now, v, c.corner_dwell_s):
                     return self._hold(now, pose)
@@ -1082,7 +1184,8 @@ def scan_sector_points(ranges: Sequence[float], angle_min: float, angle_incremen
 
 def scan_slide(pose: Point, target: Point, points: Sequence[Point], keepout_m: float, passes: int = 2) -> Point:
     """`target` with the part of the step pose -> target that would bring the
-    drone closer than keepout_m to any of `points` (map frame) removed. Only
+    drone (anywhere along the straight step) closer than keepout_m to any of
+    `points` (map frame) removed. Only
     the component towards a point is cut (never more than the step has), so
     the step never gets longer: head-on it stops keepout_m short, along a
     wall it keeps going and edges away from it."""
@@ -1097,8 +1200,14 @@ def scan_slide(pose: Point, target: Point, points: Sequence[Point], keepout_m: f
             d = math.hypot(wx, wy)
             if d < 1e-6 or d > keepout_m + math.hypot(vx, vy):
                 continue
-            if math.hypot(wx - vx, wy - vy) >= keepout_m - 1e-9:
-                continue  # the step's end stays clear of this point
+            # closest approach of the straight step to the point (not only
+            # its end: a step round a wall end can pass the tip mid-way --
+            # Gazebo annex5 run 20261128_203740, props clipped the tip at
+            # (13.5, 1.5) with the step's end 0.4 m clear)
+            vv = vx * vx + vy * vy
+            u = 0.0 if vv < 1e-12 else max(0.0, min(1.0, (wx * vx + wy * vy) / vv))
+            if math.hypot(wx - u * vx, wy - u * vy) >= keepout_m - 1e-9:
+                continue  # the whole step stays clear of this point
             nx, ny = wx / d, wy / d
             toward = vx * nx + vy * ny
             excess = toward - max(0.0, d - keepout_m)
@@ -1199,7 +1308,7 @@ def _point_along(path: Sequence[Point], index: int, pose: Point, distance: float
 
 __all__ = [
     "Choice", "EntryPose", "ExploreConfig", "Explorer", "FollowCommand", "FollowConfig",
-    "PathFollower", "PlanningGrid", "WallMemory", "scan_sector_points", "scan_slide", "normalize_grid", "path_length", "plan_path", "wrap",
+    "PathFollower", "PlanningGrid", "WallMemory", "scan_sector_points", "scan_slide", "trail_path", "normalize_grid", "path_length", "plan_path", "wrap",
 ]
 
 
@@ -1387,6 +1496,11 @@ class GridExplorer:
         if self.goal == goal:
             self.goal = None
 
+    def forgive(self) -> None:
+        self.failures.clear()
+        self.reached.clear()
+        self.goal = None
+
     def _in_arena(self, entry: EntryPose, c: Tuple[int, int]) -> bool:
         x, y = self.lattice.centre(c)
         return in_bounds(entry, x, y, self.cfg)
@@ -1520,6 +1634,10 @@ class GridThenFrontierExplorer:
     def frontier_count(self) -> int:
         return self.active.frontier_count
 
+    def forgive(self) -> None:
+        self.grid.forgive()
+        self.frontier.forgive()
+
     def record_pose(self, x: float, y: float) -> None:
         self.grid.record_pose(x, y)
         self.frontier.record_pose(x, y)
@@ -1541,3 +1659,51 @@ class GridThenFrontierExplorer:
             self.active = self.frontier
             self.fallbacks += 1
         return choice
+
+
+def trail_path(trail: Sequence[Point], start: Point, link_m: float = 0.6) -> Optional[List[Point]]:
+    """The shortest way from `start` back to trail[0] (the entry) along the
+    flown track: consecutive points are joined, and so are points closer
+    than link_m (where the track crossed itself). Dijkstra over the track
+    points; None without a track. The last resort for the way home: every
+    leg of it has been flown."""
+    if not trail:
+        return None
+    n = len(trail)
+    cell = link_m
+    buckets: Dict[Tuple[int, int], List[int]] = {}
+    for i, (x, y) in enumerate(trail):
+        buckets.setdefault((math.floor(x / cell), math.floor(y / cell)), []).append(i)
+    nearest = min(range(n), key=lambda i: (trail[i][0] - start[0]) ** 2 + (trail[i][1] - start[1]) ** 2)
+    dist = {nearest: 0.0}
+    prev: Dict[int, int] = {}
+    heap = [(0.0, nearest)]
+    done = set()
+    while heap:
+        d, i = heapq.heappop(heap)
+        if i in done:
+            continue
+        done.add(i)
+        if i == 0:
+            break
+        x, y = trail[i]
+        nbrs = [j for j in (i - 1, i + 1) if 0 <= j < n]
+        bx, by = math.floor(x / cell), math.floor(y / cell)
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for j in buckets.get((bx + dx, by + dy), ()):
+                    if j != i and math.hypot(trail[j][0] - x, trail[j][1] - y) <= link_m:
+                        nbrs.append(j)
+        for j in nbrs:
+            nd = d + math.hypot(trail[j][0] - x, trail[j][1] - y)
+            if nd < dist.get(j, math.inf):
+                dist[j] = nd
+                prev[j] = i
+                heapq.heappush(heap, (nd, j))
+    if 0 not in dist:
+        return None
+    chain = [0]
+    while chain[-1] != nearest:
+        chain.append(prev[chain[-1]])
+    chain.reverse()
+    return [start] + [trail[i] for i in chain]

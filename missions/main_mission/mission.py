@@ -72,16 +72,16 @@ CONFIG = MainConfig(
     cruise_speed_mps=0.3,
     # Dynamic turn-back (main_mission_logic.MainConfig: flight_limit_s ...):
     # be home by 15 min -- explore while time_left - 90 s > 1.5 x (A* path
-    # home / 0.12 m/s + 30 s), time_left = 900 s - time since START. Past 15
+    # home / 0.18 m/s + 30 s), time_left = 900 s - time since START. Past 15
     # min it only warns and keeps flying to the entry (never lands in place
     # for time). FLAG for kp: team estimate ~20 min battery (kp 2026-11-28),
     # so 15 min leaves ~5 min reserve -- confirm by hovering a full pack.
-    # return_speed_mps 0.12 = ~0.4 x the 0.3 m/s cruise (the sim's return
-    # averaged 0.36 x cruise). The 14.5 V low-battery return and 14.0 V
+    # return_speed_mps 0.18 = 0.6 x the 0.3 m/s cruise (the sim's return
+    # averaged 0.76 x cruise). The 14.5 V low-battery return and 14.0 V
     # landing stay hard failsafes on top (critical battery DOES land in place).
     flight_limit_s=900.0,
     turnback_margin_s=90.0,
-    return_speed_mps=0.12,
+    return_speed_mps=0.18,
     # Rulebook arena <= 15 x 15 m with the entry at a corner: its far corner
     # is ~21.2 m from the launch spot (more with the launch box outside the
     # gap). 20 m sent the drone home early from far-corner rooms (maze_bench.py
@@ -115,14 +115,14 @@ CONFIG_SIM = MainConfig(
     # Whole mission (explore + home + land) inside ~15 min, getting home is
     # the main goal (kp's team 2026-11-28: battery ~20 min): no fixed explore
     # budget, dynamic turn-back -- explore while time_left - 90 s > 1.5 x
-    # (A* path home / 0.2 m/s + 30 s), time_left = 900 s - time since START.
-    # Past 15 min it only warns and keeps flying to the entry. 0.2 m/s:
-    # annex5 run 152646 flew home 43 m in 240 s = 0.18 m/s at 0.5 m/s cruise
-    # (corners, the scan guard, pauses). SITL's battery does not drain (no
+    # (A* path home / 0.3 m/s + 30 s), time_left = 900 s - time since START.
+    # Past 15 min it only warns and keeps flying to the entry. 0.3 m/s:
+    # annex5 run 20261128_215112 flew home 52 m in 136 s = 0.38 m/s at 0.5 m/s cruise
+    # (0.18 m/s before the 0.40 keep-out + no return pauses). SITL's battery does not drain (no
     # SIM_BATT_CAP_AH), so time is the only limit in the sim.
     flight_limit_s=900.0,
     turnback_margin_s=90.0,
-    return_speed_mps=0.2,
+    return_speed_mps=0.3,
     geofence_m=25.0,  # Annexure 5 maze: its far corner is ~21.2 m from the entry
     min_battery_voltage_v=14.7,  # SITL battery is set to 4S in sim/params/nidar_sitl.parm
     low_battery_v=14.5,

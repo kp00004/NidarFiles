@@ -34,6 +34,7 @@ import time
 from collections import deque
 from typing import Any, Callable, Optional
 
+from .flight_track import FlightTrack
 from .radio_protocol import (
     ARDUCOPTER_MODE_NAMES,
     ARENA_EDGES_PER_PART,
@@ -170,6 +171,9 @@ class RadioTelemetryClient:
         self._range: deque = deque()  # (received at, rangefinder distance m)
         self._armed = False
         self._ground_z: Optional[float] = None
+        # every SLAM position (map frame) of this mission run, for the Map
+        # panel's flown-path trail (GET /api/track)
+        self._track = FlightTrack()
 
     # -- input (RadioLink reader thread) -------------------------------------------
 
@@ -191,6 +195,7 @@ class RadioTelemetryClient:
                     elif len(payload) >= _POSE.size:
                         x, y, yaw = _POSE.unpack_from(payload)
                         self._store("slam_pose", {"x": x / 100.0, "y": y / 100.0, "yaw_deg": yaw / 100.0}, now)
+                        self._track.append(x / 100.0, y / 100.0)
                 elif kind == "OBSTACLE_DISTANCE":
                     increment = msg.increment_f if msg.increment_f > 0 else float(msg.increment)
                     self._store("lidar", {
@@ -379,6 +384,15 @@ class RadioTelemetryClient:
             samples = [list(s) for s in self._altitude if since is None or s[0] > since]
             ranges = [list(r) for r in self._range if since is None or r[0] > since]
             return {"now": self._clock(), "ground_z": self._ground_z, "samples": samples, "range": ranges}
+
+    def flight_track(self) -> dict:
+        """The flown path of this mission run: {"run_key", "points": [[x, y]...],
+        "min_spacing_m"} in the SLAM map frame, oldest first."""
+        return self._track.snapshot()
+
+    def reset_track(self, run_key: Optional[str]) -> None:
+        """A new mission START was sent: start a new flown path."""
+        self._track.reset(run_key)
 
     def latest(self, topic: str) -> Any:
         with self._lock:

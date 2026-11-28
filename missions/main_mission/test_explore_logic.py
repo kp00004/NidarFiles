@@ -433,6 +433,17 @@ class TestScanSlide:
         walls = [(x / 10, 0.46) for x in range(-5, 12)] + [(x / 10, -0.46) for x in range(-5, 12)]
         assert scan_slide((0.0, 0.0), (0.6, 0.0), walls, 0.45) == pytest.approx((0.6, 0.0))
 
+    def test_step_round_a_wall_end_keeps_off_the_tip(self):
+        # tip 0.3 m ahead, 0.3 m to the side: the step's END is 0.42 m from it
+        # but the step passes 0.3 m from it on the way
+        tip = (0.3, 0.3)
+        t = scan_slide((0.0, 0.0), (0.6, 0.0), [tip], 0.40)
+        vx, vy = t
+        vv = vx * vx + vy * vy
+        u = max(0.0, min(1.0, (tip[0] * vx + tip[1] * vy) / vv))
+        assert math.hypot(tip[0] - u * vx, tip[1] - u * vy) >= 0.40 - 1e-6
+        assert vx > 0.2  # still moves on, away from the tip
+
     def test_never_lengthens_the_step(self):
         import random
         rng = random.Random(1)
@@ -477,3 +488,54 @@ class TestGridThenFrontier:
         from explore_logic import GridThenFrontierExplorer
         ex = GridThenFrontierExplorer(ExploreConfig(hard_clearance_m=0.3, explore_mode="grid"))
         assert ex.choose(CORRIDOR, (0.5, 0.6), EntryPose(0.5, 0.6, 0.0)) is None
+
+
+class TestPauses:
+    def test_corner_pause_only_when_pauses_are_on(self):
+        cfg = FollowConfig(corner_dwell_s=0.7, goal_dwell_s=0.7)
+        path = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]
+        f = PathFollower(cfg)
+        f.set_path(path, 0.0)
+        assert f.step(0.0, (1.0, 0.05), 0.0, []).target is None or f._dwell_until is not None
+        home = PathFollower(cfg)
+        home.set_path(path, 0.0, pauses=False)
+        cmd = home.step(0.0, (1.0, 0.05), 0.0, [])
+        assert home._dwell_until is None and cmd.target[1] > 0.1  # carries on round the corner
+
+
+class TestFrontierByFlyingDistance:
+    def test_prefers_the_frontier_that_is_nearer_to_fly_to(self):
+        w = 60
+        top = ["#" + "?" * 3 + "." * (w - 5) + "#"] * 9
+        divider = ["#" * 45 + "." * 14 + "#"] * 2
+        bottom = ["#" + "." * (w - 10) + "?" * 8 + "#"] * 9
+        rows = ["#" * w] + top + divider + bottom + ["#" * w]
+        grid = grid_from_rows(rows)
+        ex = Explorer(ExploreConfig(hard_clearance_m=0.3, min_frontier_cells=3, sweep_radius_m=50.0))
+        choice = ex.choose(grid, (0.8, 0.5), EntryPose(0.8, 0.5, 0.0))
+        assert choice is not None
+        # the unknown strip above the divider is ~1.2 m away in a straight
+        # line but ~10 m to fly; the one at the end of this corridor ~4.5 m
+        assert choice.goal[0] > 4.0 and choice.goal[1] < 1.0
+
+
+class TestSecondChance:
+    def test_forgive_brings_back_struck_out_frontiers(self):
+        rows = ["#" * 30] + ["#" + "." * 18 + "?" * 10 + "#"] * 10 + ["#" * 30]
+        grid = grid_from_rows(rows)
+        ex = Explorer(ExploreConfig(hard_clearance_m=0.3, min_frontier_cells=3))
+        first = ex.choose(grid, (0.5, 0.6), EntryPose(0.5, 0.6, 0.0))
+        for _ in range(5):
+            ex.fail(first.goal)  # struck out (stuck there several times)
+        assert ex.choose(grid, (0.5, 0.6), EntryPose(0.5, 0.6, 0.0)) is None
+        ex.forgive()
+        assert ex.choose(grid, (0.5, 0.6), EntryPose(0.5, 0.6, 0.0)) is not None
+
+    def test_unreachable_for_now_is_no_strike(self):
+        # frontier behind an unknown band: no approach cell now
+        rows = ["#" * 30] + ["#" + "." * 8 + "?" * 20 + "#"] * 10 + ["#" * 30]
+        grid = grid_from_rows(rows)
+        ex = Explorer(ExploreConfig(hard_clearance_m=0.3, min_frontier_cells=3, approach_radius_m=0.2))
+        for _ in range(4):
+            ex.choose(grid, (0.4, 0.6), EntryPose(0.4, 0.6, 0.0))
+        assert not ex.blacklist

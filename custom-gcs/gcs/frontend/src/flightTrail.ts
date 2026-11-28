@@ -4,7 +4,7 @@
 // drone, and it is drawn in the same map frame as the drone marker (see
 // mapRender.ts), so trail and marker always line up, through map growth
 // (origin shifts) and the arena-grid rotation alike.
-import type { RadioStatusResponse } from "./types";
+import type { RadioStatusResponse, TrackResponse } from "./types";
 
 export interface TrailPoint {
   x: number;
@@ -45,6 +45,28 @@ export function missionRunKey(radio: RadioStatusResponse | null | undefined): st
   const cmd = radio?.last_command;
   if (!cmd || cmd.command !== "start" || cmd.acked === false) return null;
   return cmd.nonce != null ? `start:${cmd.nonce}` : null;
+}
+
+/** The trail to show once the backend's track (GET /api/track) arrives, or
+ * null to keep the local one. The backend hears every SLAM pose, also while
+ * no page is open, so for the same run it holds the whole flight; a page
+ * opened mid-run therefore takes it. Kept local instead: no track (rosbridge
+ * telemetry / older backend), a backend that has not seen this run's START
+ * (restarted mid-run: run_key null), or a shorter track of the same run. */
+export function trailFromTrack(
+  track: TrackResponse | null | undefined,
+  local: StoredTrail,
+): StoredTrail | null {
+  if (!track?.available || !Array.isArray(track.points)) return null;
+  const runKey = track.run_key ?? null;
+  const points = track.points
+    .filter((p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]))
+    .map(([x, y]) => ({ x, y }));
+  if (runKey !== local.runKey) {
+    if (runKey == null && local.points.length > 0) return null;
+    return { runKey, points };
+  }
+  return points.length >= local.points.length ? { runKey, points } : null;
 }
 
 // Kept in localStorage so a page reload mid-flight keeps the trail.

@@ -63,6 +63,7 @@ from .missions import (
     MissionNotFoundError,
     get_mission,
 )
+from .flight_track import run_key_for
 from .radio_link import DisabledRadioLink, RadioLink, RadioUnavailable
 from .radio_telemetry import RadioTelemetryClient
 from .ros_client import (
@@ -132,6 +133,7 @@ from .schemas import (
     StatusTextResponse,
     SurvivorResponse,
     TelemetryResponse,
+    TrackResponse,
     VelocityResponse,
 )
 
@@ -355,6 +357,15 @@ def create_app(
             return AltitudeResponse()
         return AltitudeResponse(available=True, **history(since))
 
+    @app.get("/api/track", response_model=TrackResponse, tags=["map"])
+    def flight_track() -> TrackResponse:
+        """The whole flown path of this mission run (SLAM map frame), so a Map
+        panel opened mid-flight still draws the full trail. Read only."""
+        track = getattr(ros_client, "flight_track", None)
+        if track is None:  # only the radio telemetry client keeps a track
+            return TrackResponse()
+        return TrackResponse(available=True, **track())
+
     @app.get("/api/map", response_model=MapResponse, tags=["map"])
     def map_snapshot() -> MapResponse:
         msg = ros_client.latest(MAP_TOPIC)
@@ -490,6 +501,12 @@ def create_app(
             result = radio.send_command(command, mission.radio_code if mission else 0)
         except RadioUnavailable as exc:
             raise HTTPException(status_code=503, detail=f"{exc} -- {label} not sent") from exc
+        # A new START = a new mission run: the flown-path track starts over
+        # (same rule as the frontend's flightTrail.ts missionRunKey).
+        reset_track = getattr(ros_client, "reset_track", None)
+        run_key = run_key_for(command, result.nonce, result.acked)
+        if reset_track is not None and run_key is not None:
+            reset_track(run_key)
         if not result.acked:
             raise HTTPException(
                 status_code=504,

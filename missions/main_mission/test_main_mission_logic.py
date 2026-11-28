@@ -350,14 +350,14 @@ def test_scan_stop_shortens_a_step_into_a_wall():
     # wall straight ahead (+x in the LiDAR frame) at 0.7 m, side walls 0.46 m
     seen = Perception(scan_points=((0.7, 0.0), (0.7, 0.1), (0.0, 0.46), (0.3, -0.46)), scan_age_s=0.1)
     tx, ty = m._scan_stop(seen, 0.0, 0.0, 0.0, (0.6, 0.0))
-    assert abs(tx - 0.25) < 1e-9 and ty == 0.0
+    assert abs(tx - (0.7 - m.config.follow.scan_stop_m)) < 1e-9 and ty == 0.0
     # no step: nothing to cut
     assert m._scan_stop(seen, 0.0, 0.0, 0.0, (0.0, -0.0)) == (0.0, -0.0)
     t = m._scan_stop(Perception(scan_points=((0.0, 0.46),), scan_age_s=0.1), 0.0, 0.0, 0.0, (0.6, 0.0))
     assert t == (0.6, 0.0)
     # rotated: drone facing +y, wall 0.7 m ahead of the LiDAR = map +y
     t = m._scan_stop(seen, 1.0, 1.0, math.pi / 2, (1.0, 1.6))
-    assert abs(t[1] - 1.25) < 1e-9
+    assert abs(t[1] - (1.7 - m.config.follow.scan_stop_m)) < 1e-9
     # stale scan: no change
     assert m._scan_stop(Perception(scan_points=((0.7, 0.0),), scan_age_s=3.0), 0, 0, 0, (0.6, 0.0)) == (0.6, 0.0)
 
@@ -523,3 +523,63 @@ def test_geofence_covers_the_whole_arena(name):
     # it: the far corner is ~21.2 m + ~0.5 m away. A smaller geofence ends the
     # exploration early in far-corner rooms (maze_bench.py, 2026-11-28).
     assert _mission_py_config_values(name)["geofence_m"] >= 15 * math.sqrt(2) + 1.0
+
+
+def phantom_wall_room():
+    """The open 6 m room with a wall drawn right across it at x = 1.5 (a map
+    artefact: the drone flew through there)."""
+    g = open_room()
+    data = list(g["data"])
+    for r in range(60):
+        for c in range(60):
+            if 44 <= c <= 45:  # x = 1.4 .. 1.6
+                data[r * 60 + c] = 100
+    return {"info": g["info"], "data": data}
+
+
+class TestReturnAlongTheTrack:
+    def test_phantom_wall_on_the_way_home_uses_the_flown_track(self):
+        grid = phantom_wall_room()
+        m, t = _returning_from(ROOM, (2.5, 0.0), CFG)  # flew out over the clean map
+        m._trail = [(0.0, 0.0), (0.5, 0.0), (1.0, 0.0), (1.5, 0.0), (2.0, 0.0), (2.5, 0.0)]
+        m._follower.clear()
+        m._last_plan = -math.inf
+        m.tick(t + 0.1, flying(pos=(2.5, 0.0, 1.0)), seen(pose=(2.5, 0.0, 0.0), grid=grid))
+        assert m.state == RETURNING, m.detail
+        assert m._follower.path and min(p[0] for p in m._follower.path) < 0.5
+        assert "flown track" in m.detail
+
+    def test_trail_path_takes_the_shortcut_where_the_track_crossed(self):
+        from explore_logic import trail_path
+        # out east along y=0, a loop north and back down to (2, 0.1)
+        trail = [(x * 0.5, 0.0) for x in range(7)] + [(3.0, 1.0), (2.0, 1.0), (2.0, 0.1)]
+        path = trail_path(trail, (2.0, 0.15))
+        assert path[-1] == (0.0, 0.0)
+        assert max(p[1] for p in path) < 0.2  # straight back along y=0, not round the loop
+        assert trail_path([], (1.0, 1.0)) is None
+
+    def test_with_trail_opens_the_flown_corridor_only(self):
+        from explore_logic import ExploreConfig, PlanningGrid, plan_path
+        # the phantom wall with a 0.4 m gap at y = 0: too narrow for the
+        # planner's clearance, but the drone flew through it
+        g0 = phantom_wall_room()
+        data = list(g0["data"])
+        for r in range(28, 32):  # y = -0.2 .. 0.2
+            for c in (44, 45):
+                data[r * 60 + c] = 0
+        g = PlanningGrid({"info": g0["info"], "data": data}, ExploreConfig(hard_clearance_m=0.3))
+        assert plan_path(g, (2.5, 0.0), (0.0, 0.0), 1.0) is None
+        t = g.with_trail([(0.0, 0.0), (2.5, 0.0)], 0.25)
+        assert plan_path(t, (2.5, 0.0), (0.0, 0.0), 1.0) is not None
+        assert not t.free(t.cell((1.5, 1.5)))  # the rest of the phantom wall stays
+        # a wall the map shows now is never opened, even on the track
+        solid = PlanningGrid(phantom_wall_room(), ExploreConfig(hard_clearance_m=0.3))
+        assert plan_path(solid.with_trail([(0.0, 0.0), (2.5, 0.0)], 0.25), (2.5, 0.0), (0.0, 0.0), 1.0) is None
+
+    def test_stalled_return_falls_back_to_flying_the_track(self):
+        m, t = _returning_from(ROOM, (2.5, 0.0), CFG)
+        m._trail = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (2.5, 0.0)]
+        m._return_reroutes = CFG.return_max_reroutes
+        m._reroute_return(t, m._planning_grid(ROOM), ROOM, (2.5, 0.0))
+        assert m._return_track_only and "flown track" in m.detail
+        assert m._follower.path[-1] == (0.0, 0.0) and (1.0, 1.0) in m._follower.path

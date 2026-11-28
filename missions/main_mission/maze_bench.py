@@ -60,7 +60,7 @@ REAL_CONFIG = MainConfig(
     cruise_speed_mps=0.3,
     flight_limit_s=900.0,  # be home by 15 min (feature/main-mission 7e193a0, battery ~20 min)
     turnback_margin_s=90.0,
-    return_speed_mps=0.12,
+    return_speed_mps=0.18,  # mission.py CONFIG (2b7bf62: from the G12 measured return; 0.12 before)
     geofence_m=23.0,  # mission.py CONFIG (20.0 before 2026-11-28)
     explore=ExploreConfig(hard_clearance_m=0.30, soft_clearance_m=0.60),
     follow=FollowConfig(lookahead_m=0.5, yaw_mode="hold"),

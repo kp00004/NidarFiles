@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import Panel from "./Panel";
-import { getCoverage, getFrontiers, getMap, getPath, getRadioStatus } from "../api";
+import { getCoverage, getFrontiers, getMap, getPath, getRadioStatus, getTrack } from "../api";
 import { arenaCounts, cellOf } from "../arenaGrid";
-import { appendTrail, loadTrail, missionRunKey, saveTrail, type StoredTrail } from "../flightTrail";
+import { appendTrail, loadTrail, missionRunKey, saveTrail, trailFromTrack, type StoredTrail } from "../flightTrail";
 import { renderOccupancyMapCanvas } from "../mapRender";
 import type {
   CoverageResponse,
@@ -38,9 +38,27 @@ export default function MapPanel({ telemetry }: { telemetry: TelemetryResponse |
   const [error, setError] = useState<string | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   // Flown path (display only): every fresh SLAM position, reset on a new
-  // mission START (new command nonce), kept across page reloads.
+  // mission START (new command nonce), kept across page reloads and filled
+  // in from the backend's track on load.
   const [trail, setTrail] = useState<StoredTrail>(() => loadTrail());
   const [showTrail, setShowTrail] = useState(true);
+
+  // Opened mid-flight: the backend kept every position of this run, so the
+  // WHOLE flown path shows, not just what this page saw. Live positions
+  // from /api/map keep appending after it. No track (older backend,
+  // rosbridge telemetry): the locally saved trail stays.
+  useEffect(() => {
+    let mounted = true;
+    getTrack().then(
+      (t) => {
+        if (mounted) setTrail((local) => trailFromTrack(t, local) ?? local);
+      },
+      () => {},
+    );
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -159,7 +177,7 @@ export default function MapPanel({ telemetry }: { telemetry: TelemetryResponse |
                 type="button"
                 className={btn(false)}
                 onClick={() => setTrail((t) => ({ ...t, points: [] }))}
-                title="Forget the flown path drawn so far (display only; a new START also clears it)"
+                title="Forget the flown path drawn so far on this page (display only, nothing is sent; a reload shows the whole flight again, a new START clears it)"
               >
                 Clear trail
               </button>
