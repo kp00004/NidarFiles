@@ -71,6 +71,12 @@ CONFIG = MainConfig(
     takeoff_altitude_m=1.0,
     cruise_speed_mps=0.3,
     explore_budget_s=600.0,  # 10 min exploring, so return + land fit the 15 min bonus
+    # PROPOSED (kp 2026-11-28: completing the mission inside the 30 min hard
+    # limit matters more than the 15 min bonus): explore_budget_s=900 and
+    # return_timeout_s=420 -> worst case ~1 + 15 + 7 + ~1.5 land = 24.5 min.
+    # NOT set yet: needs the real pack's endurance first (hover a full pack on
+    # the bench/tether; assumption 4S ~5 Ah gives > 25 min at AirMouse's
+    # weight -- unverified). low_battery_v still sends it home whatever the clock.
     geofence_m=20.0,
     min_battery_voltage_v=14.7,  # 4S at rest (= BATT_ARM_VOLT)
     low_battery_v=14.5,  # -> return to the entry
@@ -97,7 +103,12 @@ CONFIG = MainConfig(
 CONFIG_SIM = MainConfig(
     takeoff_altitude_m=1.0,
     cruise_speed_mps=0.5,
-    explore_budget_s=600.0,
+    # Complete the mission inside the 30 min hard limit (the 15 min bonus is
+    # not the goal, kp 2026-11-28): 17 min exploring + up to 7 min home +
+    # ~1 min take-off and ~1.5 min landing = ~26.5 min worst case. SITL's
+    # battery does not drain (no SIM_BATT_CAP_AH), so time is the only limit.
+    explore_budget_s=1020.0,
+    return_timeout_s=420.0,
     geofence_m=25.0,  # Annexure 5 maze: its far corner is ~21.2 m from the entry
     min_battery_voltage_v=14.7,  # SITL battery is set to 4S in sim/params/nidar_sitl.parm
     low_battery_v=14.5,
