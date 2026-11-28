@@ -203,6 +203,94 @@ class MazeSim(sim2d.Sim2D):
         return Perception(p.map_grid, p.map_age_s, pose, p.slam_age_s, self._scan_points(), 0.1)
 
 
+# ------------------------------------------------------------ fast PlanningGrid
+# The bench is CPU-bound on explore_logic.PlanningGrid.__init__ (pure-Python
+# loops over every map cell, run on every new /map). fast_planning_grid_init
+# builds the SAME fields with numpy (test_maze_bench.py checks them equal on
+# real bench maps, with wall memory and entry limits); maze_bench patches it in
+# for its own runs only (use_fast_planning_grid). The drone keeps the original.
+
+def fast_planning_grid_init(self, grid: dict, cfg: ExploreConfig, entry=None, wall_memory=None) -> None:
+    info = grid["info"]
+    self.src_res = float(info["resolution"])
+    src_w, src_h = int(info["width"]), int(info["height"])
+    self.origin = (float(info["origin"]["position"]["x"]), float(info["origin"]["position"]["y"]))
+    factor = max(1, int(round(cfg.plan_res_m / self.src_res)))
+    self.res = self.src_res * factor
+    self.width = math.ceil(src_w / factor)
+    self.height = math.ceil(src_h / factor)
+    w, h = self.width, self.height
+    n = w * h
+    data = np.asarray(grid["data"], dtype=np.int64).reshape(src_h, src_w)
+    crow = (np.arange(src_h) // factor)[:, None]
+    ccol = (np.arange(src_w) // factor)[None, :]
+    idx = (crow * w + ccol).ravel()
+    v = data.ravel()
+    occ = np.zeros(n, dtype=bool)
+    occ[idx[v >= cfg.occupied_at]] = True
+    fr = np.zeros(n, dtype=bool)
+    fr[idx[(v >= 0) & (v < cfg.free_below) & (v < cfg.occupied_at)]] = True
+    pk = np.zeros(n, dtype=np.int64)
+    np.maximum.at(pk, idx, v + 1)
+    occupied, free, peak = bytearray(occ.astype(np.uint8).tobytes()), bytearray(fr.astype(np.uint8).tobytes()), \
+        bytearray(np.clip(pk, 0, 255).astype(np.uint8).tobytes())
+    self.remembered = 0
+    self.peak = peak
+    if wall_memory is not None and cfg.wall_memory_at > 0:
+        self.remembered = wall_memory.apply(self, occupied, peak, cfg)
+    self.occupied = occupied
+    self.seen_free = free
+    hard = cfg.hard_clearance_m
+    soft = max(cfg.soft_clearance_m, hard)
+    reach = math.ceil(soft / self.res)
+    occ2 = np.frombuffer(bytes(occupied), dtype=np.uint8).astype(bool).reshape(h, w)
+    clear = np.full((h, w), np.inf)
+    for dr in range(-reach, reach + 1):
+        for dc in range(-reach, reach + 1):
+            d = math.hypot(dc, dr) * self.res
+            if d >= soft:
+                continue
+            # wall at (r0, c0) -> cell (r0 + dr, c0 + dc) gets d
+            src = occ2[max(0, -dr):h - max(0, dr), max(0, -dc):w - max(0, dc)]
+            dst = clear[max(0, dr):h - max(0, -dr), max(0, dc):w - max(0, -dc)]
+            np.minimum(dst, np.where(src, d, np.inf), out=dst)
+    clearance = clear.ravel().tolist()
+    self.clearance = clearance
+    blk = occ2.ravel() | ~fr | (clear.ravel() < hard - 1e-9)
+    band = soft - hard
+    self.cost = [
+        1.0 + cfg.soft_weight * ((soft - d) / band) ** 2 if band > 0 and d < soft else 1.0
+        for d in clearance
+    ]
+    if entry is not None:
+        from explore_logic import in_bounds
+        cols = np.arange(n) % w
+        rows = np.arange(n) // w
+        xs = self.origin[0] + (cols + 0.5) * self.res
+        ys = self.origin[1] + (rows + 0.5) * self.res
+        ce, se = math.cos(entry.yaw), math.sin(entry.yaw)
+        a = (xs - entry.x) * ce + (ys - entry.y) * se
+        side = -(xs - entry.x) * se + (ys - entry.y) * ce
+        out = (a < -cfg.behind_start_m) | ((a < cfg.entry_funnel_depth_m) & (np.abs(side) > cfg.entry_funnel_halfwidth_m)) \
+            | (np.hypot(xs - entry.x, ys - entry.y) > cfg.max_range_m)
+        # numpy and math may round the last bit differently: decide cells right
+        # at a limit with the original in_bounds
+        edge = (np.abs(a + cfg.behind_start_m) < 1e-6) | (np.abs(a - cfg.entry_funnel_depth_m) < 1e-6) \
+            | (np.abs(np.abs(side) - cfg.entry_funnel_halfwidth_m) < 1e-6) \
+            | (np.abs(np.hypot(xs - entry.x, ys - entry.y) - cfg.max_range_m) < 1e-6)
+        for i in np.nonzero(edge & ~blk)[0]:
+            out[i] = not in_bounds(entry, float(xs[i]), float(ys[i]), cfg)
+        blk = blk | out
+    self.blocked = bytearray(blk.astype(np.uint8).tobytes())
+
+
+def use_fast_planning_grid(on: bool = True) -> None:
+    import explore_logic
+    if not hasattr(explore_logic.PlanningGrid, "_slow_init"):
+        explore_logic.PlanningGrid._slow_init = explore_logic.PlanningGrid.__init__
+    explore_logic.PlanningGrid.__init__ = fast_planning_grid_init if on else explore_logic.PlanningGrid._slow_init
+
+
 # --------------------------------------------------------------------- one run
 
 
@@ -212,7 +300,8 @@ def _cell_of(maze: dict, x: float, y: float) -> Tuple[int, int]:
 
 
 def run_one(maze: dict, mode: str, run_seed: int, config: Optional[MainConfig] = None,
-            wall_grow_p: float = 0.2, noise: bool = True, picture: bool = False) -> dict:
+            wall_grow_p: float = 0.2, noise: bool = True, picture: bool = False, fast_grid: bool = True) -> dict:
+    use_fast_planning_grid(fast_grid)
     rng = random.Random(run_seed)
     bounds, arena = frames_of(maze)
     if noise:
