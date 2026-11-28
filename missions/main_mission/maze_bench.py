@@ -162,20 +162,35 @@ class MazeSim(sim2d.Sim2D):
         return {"info": {"resolution": self.RES, "width": mw, "height": mh,
                          "origin": {"position": {"x": mx0, "y": my0}}}, "data": data.tolist()}
 
+    def _occ_np(self) -> np.ndarray:
+        if getattr(self, "_occ_arr", None) is None:
+            self._occ_arr = np.frombuffer(bytes(self.occ), dtype=np.uint8).astype(bool)
+        return self._occ_arr
+
+    def _march(self, n_rays: int, step: float, max_d: float, strict: bool):
+        """Cells along n_rays rays from the drone (vectorised Sim2D ray march):
+        (distances, flat cell index per sample, inside-grid mask, wall mask),
+        n_rays x n_steps. strict: march while d < max_d, else d <= max_d."""
+        n_steps = int(math.floor(max_d / step + 1e-9)) + (0 if strict and abs(max_d / step - round(max_d / step)) < 1e-9 else 1)
+        d = np.arange(n_steps) * step
+        a = self.yaw + np.arange(n_rays) * 2 * math.pi / n_rays
+        px = self.x + np.cos(a)[:, None] * d[None, :]
+        py = self.y + np.sin(a)[:, None] * d[None, :]
+        c = np.floor((px - self.BOUNDS[0]) / self.RES).astype(np.int64)
+        r = np.floor((py - self.BOUNDS[1]) / self.RES).astype(np.int64)
+        inside = (c >= 0) & (c < self.w) & (r >= 0) & (r < self.h)
+        idx = np.where(inside, r * self.w + c, 0)
+        wall = ~inside | self._occ_np()[idx]
+        return d, idx, inside, wall
+
     def _scan_points(self) -> Tuple[Tuple[float, float], ...]:
+        # the live /scan near the drone: 144 rays, 5 cm steps (vectorised; same
+        # ranges as stepping Sim2D._wall along each ray, to float rounding)
         n = 144
-        ranges = []
-        step = 0.05
-        for k in range(n):
-            a = self.yaw + k * 2 * math.pi / n
-            ca, sa = math.cos(a), math.sin(a)
-            d, hit = 0.0, math.inf
-            while d <= self.SCAN_RANGE_M:
-                if self._wall(self.x + d * ca, self.y + d * sa):
-                    hit = d
-                    break
-                d += step
-            ranges.append(hit)
+        d, idx, inside, wall = self._march(n, 0.05, self.SCAN_RANGE_M, strict=False)
+        anyw = wall.any(axis=1)
+        first = wall.argmax(axis=1)
+        ranges = [float(d[first[k]]) if anyw[k] else math.inf for k in range(n)]
         f = REAL_CONFIG.follow
         return tuple(scan_sector_points(ranges, 0.0, 2 * math.pi / n, f.scan_min_range_m, 12.0, f.scan_sector_deg))
 

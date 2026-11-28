@@ -43,6 +43,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from nidar_autonomy.exploration_policy import (
     apply_sweep_radius,
+    is_blacklisted,
     record_failure,
     record_visit,
     score_candidates,
@@ -110,6 +111,15 @@ class ExploreConfig:
     # frontier this close to a goal already reached (Main Mission (Sim)
     # 2026-10-21 ping-ponged between two such goals).
     reached_radius_m: float = 0.75
+    # Goal commitment (frontier mode): keep flying to the current goal while
+    # its frontier is still there and reachable, unless another frontier's
+    # PATH is at least goal_switch_margin_m shorter. The policy scores by
+    # straight-line distance, which in a maze says little about the way
+    # there: the drone flipped between two frontiers on every 3 s replan
+    # (maze_bench.py 2026-11-28, random arena 11: goals (6.2, 4.8) <-> (9.9,
+    # 8.2) for 90 s, 'no progress' every ~12 s). None = the old behaviour.
+    goal_switch_margin_m: Optional[float] = 1.0
+    goal_keep_radius_m: float = 1.0  # the current goal's frontier: the one whose centre is this close
     # Wall memory: a planning cell that was once a confident wall (/map value
     # >= wall_memory_at) stays a wall for planning, clearance and repulsion
     # until the map shows ALL of it clearly free (< wall_forget_below).
@@ -643,6 +653,7 @@ class Explorer:
         near = apply_sweep_radius(scored, c.sweep_radius_m)
         scored = near + [t for t in scored if t not in near]
         reachable = grid.reachable_from(pose, c.snap_radius_m)
+        kept = self._keep_goal(grid, reachable, frontiers, pose)
         tried = 0
         seen = set()
         for target in scored:
@@ -666,10 +677,40 @@ class Explorer:
             if path is None or len(path) < 2:
                 record_failure(self.blacklist, goal[0], goal[1])
                 continue
-            self.goal = goal
-            return Choice(goal=goal, path=path, frontier_count=len(frontiers))
+            if kept is not None and path_length(path) + c.goal_switch_margin_m > path_length(kept.path):
+                return self._commit(kept)  # not clearly shorter: stay with the current goal
+            return self._commit(Choice(goal=goal, path=path, frontier_count=len(frontiers)))
+        if kept is not None:
+            return self._commit(kept)
         self.goal = None
         return None
+
+    def _commit(self, choice: Choice) -> Choice:
+        self.goal = choice.goal
+        return choice
+
+    def _keep_goal(self, grid: PlanningGrid, reachable: Dict[Cell, None], frontiers, pose: Point) -> Optional[Choice]:
+        """The current goal as a Choice (goal = its frontier's centre now, which
+        moves as the map grows), if commitment is on and that frontier is
+        still there, not blacklisted and reachable; else None."""
+        c = self.cfg
+        if c.goal_switch_margin_m is None or self.goal is None:
+            return None
+        gx, gy = self.goal
+        near = [f for f in frontiers if math.hypot(f.x - gx, f.y - gy) <= c.goal_keep_radius_m]
+        if not near:
+            return None
+        f = min(near, key=lambda f: math.hypot(f.x - gx, f.y - gy))
+        if is_blacklisted(self.blacklist, f.x, f.y, c.max_failures):
+            return None
+        goal = (f.x, f.y)
+        approach = _nearest_reachable(grid, reachable, goal, c.approach_radius_m)
+        if approach is None or math.hypot(approach[0] - pose[0], approach[1] - pose[1]) < c.min_goal_distance_m:
+            return None
+        path = plan_path(grid, pose, approach, c.snap_radius_m)
+        if path is None or len(path) < 2:
+            return None
+        return Choice(goal=goal, path=path, frontier_count=len(frontiers))
 
 
 def _nearest_reachable(grid: PlanningGrid, reachable: Dict[Cell, None], p: Point, radius_m: float) -> Optional[Point]:

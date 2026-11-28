@@ -78,6 +78,40 @@ class TestExplorer:
         assert ex.choose(CORRIDOR, (0.5, 0.6), EntryPose(0.5, 0.6, 0.0)) is None
 
 
+class TestGoalCommitment:
+    # 1 m corridor, unknown at both ends; the drone at x = 2.4 is ~1.7 m
+    # (path) from the left frontier and ~3.1 m from the right one, its goal.
+    ROWS = ["#" * 62] + ["#" + "?" * 5 + "." * 50 + "?" * 5 + "#"] * 10 + ["#" * 62]
+    POSE = (2.4, 0.6)
+
+    def _choose(self, margin, goal=(5.65, 0.6), blacklist_goal=False):
+        cfg = ExploreConfig(hard_clearance_m=0.3, min_frontier_cells=3, hysteresis_bonus=0.0,
+                            goal_switch_margin_m=margin, behind_start_m=10.0)
+        ex = Explorer(cfg)
+        ex.goal = goal
+        if blacklist_goal:
+            for _ in range(cfg.max_failures):
+                ex.fail(goal)
+            ex.goal = goal
+        return ex, ex.choose(grid_from_rows(self.ROWS), self.POSE, EntryPose(*self.POSE, 0.0))
+
+    def test_keeps_the_current_goal_unless_a_path_is_clearly_shorter(self):
+        ex, choice = self._choose(1.5)
+        assert choice.goal[0] > 5.0 and ex.goal == choice.goal  # stays with the right end
+        _, choice = self._choose(0.5)
+        assert choice.goal[0] < 1.0  # 1.4 m shorter > 0.5 m margin: switch
+
+    def test_off_is_the_old_policy(self):
+        _, choice = self._choose(None)
+        assert choice.goal[0] < 1.0
+
+    def test_blacklisted_or_vanished_goal_is_not_kept(self):
+        _, choice = self._choose(1.5, goal=(5.55, 0.6), blacklist_goal=True)
+        assert choice.goal[0] < 1.0
+        _, choice = self._choose(1.5, goal=(3.5, 0.6))  # no frontier there any more
+        assert choice.goal[0] < 1.0
+
+
 class TestFollower:
     def test_carrot_is_lookahead_along_the_path(self):
         f = PathFollower(FollowConfig(lookahead_m=0.6, repulsion_radius_m=0.0))
