@@ -132,6 +132,7 @@ class MainConfig:
     replan_period_s: float = 3.0  # while following a path
     idle_replan_s: float = 1.0  # while holding without one (the map updates ~1 Hz)
     exploration_done_cycles: int = 3  # replans in a row with nothing reachable
+    forgive_period_s: float = 60.0  # 'nothing left' -> forget strikes / visited goals once per this, then look again
     map_ready_timeout_s: float = 30.0  # no free space around the drone yet -> wait this long, then land
     geofence_m: float = 20.0  # from the entry, horizontal
     max_altitude_margin_m: float = 0.6
@@ -334,6 +335,7 @@ class MainMission:
         self._follower = PathFollower(config.follow)
         self._last_plan = -math.inf
         self._empty_cycles = 0
+        self._last_forgive = -math.inf
         self._map_wait_since: Optional[float] = None
         self._slam_lost_since: Optional[float] = None
         self._hold: Optional[Tuple[float, float, float]] = None  # local x, y, yaw while holding
@@ -602,6 +604,12 @@ class MainMission:
             elif self.state == EXPLORING:
                 self._map_wait_since = None
                 choice = self._explorer.choose(seen.map_grid, (x, y), entry, grid)
+                if choice is None and now - self._last_forgive >= c.forgive_period_s:
+                    # second chance before 'complete': forget strikes and
+                    # visited goals, look again
+                    self._last_forgive = now
+                    self._explorer.forgive()
+                    choice = self._explorer.choose(seen.map_grid, (x, y), entry, grid)
                 if choice is None:
                     self._empty_cycles += 1
                     if self._empty_cycles >= c.exploration_done_cycles:

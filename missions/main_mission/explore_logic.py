@@ -701,6 +701,15 @@ class Explorer:
         out.sort(key=lambda t: t.cost)
         return out
 
+    def forgive(self) -> None:
+        """Forget failures and 'already looked at' goals: a second chance
+        before the map is called complete. Strikes piled up on frontiers that
+        were only unreachable for a while and the mission went home at 30 %
+        seen with three good frontiers left (Gazebo annex5 run 20261128_213442)."""
+        self.blacklist.clear()
+        self.reached.clear()
+        self.goal = None
+
     def choose(self, grid_dict: dict, pose: Point, entry: EntryPose, grid: Optional[PlanningGrid] = None) -> Optional[Choice]:
         """Best reachable frontier and the path to it, or None (= nothing
         reachable left to explore right now)."""
@@ -742,7 +751,7 @@ class Explorer:
             goal = (target.x, target.y)
             approach = _nearest_reachable(grid, reachable, goal, c.approach_radius_m)
             if approach is None:
-                record_failure(self.blacklist, goal[0], goal[1])
+                # unreachable NOW (map not sure yet / drift): skip this round, no strike (F5 20261128_213442)
                 continue
             if math.hypot(approach[0] - pose[0], approach[1] - pose[1]) < c.min_goal_distance_m:
                 # already as close as the map allows: looked at from here
@@ -750,7 +759,7 @@ class Explorer:
                 continue
             path = plan_path(grid, pose, approach, c.snap_radius_m)
             if path is None or len(path) < 2:
-                record_failure(self.blacklist, goal[0], goal[1])
+                # unreachable NOW (map not sure yet / drift): skip this round, no strike (F5 20261128_213442)
                 continue
             self.goal = goal
             return Choice(goal=goal, path=path, frontier_count=len(frontiers))
@@ -1290,6 +1299,11 @@ class GridExplorer:
         if self.goal == goal:
             self.goal = None
 
+    def forgive(self) -> None:
+        self.failures.clear()
+        self.reached.clear()
+        self.goal = None
+
     def _in_arena(self, entry: EntryPose, c: Tuple[int, int]) -> bool:
         x, y = self.lattice.centre(c)
         return in_bounds(entry, x, y, self.cfg)
@@ -1422,6 +1436,10 @@ class GridThenFrontierExplorer:
     @property
     def frontier_count(self) -> int:
         return self.active.frontier_count
+
+    def forgive(self) -> None:
+        self.grid.forgive()
+        self.frontier.forgive()
 
     def record_pose(self, x: float, y: float) -> None:
         self.grid.record_pose(x, y)

@@ -483,3 +483,25 @@ class TestFrontierByFlyingDistance:
         # the unknown strip above the divider is ~1.2 m away in a straight
         # line but ~10 m to fly; the one at the end of this corridor ~4.5 m
         assert choice.goal[0] > 4.0 and choice.goal[1] < 1.0
+
+
+class TestSecondChance:
+    def test_forgive_brings_back_struck_out_frontiers(self):
+        rows = ["#" * 30] + ["#" + "." * 18 + "?" * 10 + "#"] * 10 + ["#" * 30]
+        grid = grid_from_rows(rows)
+        ex = Explorer(ExploreConfig(hard_clearance_m=0.3, min_frontier_cells=3))
+        first = ex.choose(grid, (0.5, 0.6), EntryPose(0.5, 0.6, 0.0))
+        for _ in range(5):
+            ex.fail(first.goal)  # struck out (stuck there several times)
+        assert ex.choose(grid, (0.5, 0.6), EntryPose(0.5, 0.6, 0.0)) is None
+        ex.forgive()
+        assert ex.choose(grid, (0.5, 0.6), EntryPose(0.5, 0.6, 0.0)) is not None
+
+    def test_unreachable_for_now_is_no_strike(self):
+        # frontier behind an unknown band: no approach cell now
+        rows = ["#" * 30] + ["#" + "." * 8 + "?" * 20 + "#"] * 10 + ["#" * 30]
+        grid = grid_from_rows(rows)
+        ex = Explorer(ExploreConfig(hard_clearance_m=0.3, min_frontier_cells=3, approach_radius_m=0.2))
+        for _ in range(4):
+            ex.choose(grid, (0.4, 0.6), EntryPose(0.4, 0.6, 0.0))
+        assert not ex.blacklist
