@@ -52,6 +52,7 @@ from explore_logic import (
     path_length,
     plan_path,
     scan_slide,
+    trail_path,
 )
 from nidar_autonomy.geometry import wrap
 from nidar_autonomy.vehicle_snapshot import VehicleSnapshot
@@ -122,6 +123,11 @@ class MainConfig:
     return_avoid_radius_m: float = 0.5
     return_avoid_ahead_m: float = 0.7
     return_max_reroutes: int = 3
+    # The flown track (a point every trail_step_m) backs up the way home: if
+    # the map gives no path, plan again with the track's corridor
+    # (trail_radius_m) forced free, then fly the track itself backwards.
+    trail_step_m: float = 0.3
+    trail_radius_m: float = 0.25
     entry_tolerance_m: float = 0.4  # "back at the entry" -> LAND
     replan_period_s: float = 3.0  # while following a path
     idle_replan_s: float = 1.0  # while holding without one (the map updates ~1 Hz)
@@ -307,6 +313,7 @@ class MainMission:
         self._explore_started: Optional[float] = None
         self._return_started: Optional[float] = None
         self._return_deadline: Optional[float] = None  # expected end of the return (warning only)
+        self._trail: List[Tuple[float, float]] = []  # flown track, map frame, from the entry
         self._return_overtime = False
         self._return_cycles = 0
         self._est_return_s: Optional[float] = None  # latest estimate of the time home (s)
@@ -558,6 +565,11 @@ class MainMission:
         # cruise speed, enough to cut a corner into a wall in the sim).
         x, y, yaw = self._map_pose_now(seen, snap)
         self._explorer.record_pose(x, y)
+        tr = self._trail
+        if not tr:
+            tr.append((self._entry.x, self._entry.y))
+        if math.hypot(x - tr[-1][0], y - tr[-1][1]) >= c.trail_step_m:
+            tr.append((x, y))
         entry = self._entry
 
         # leaving the arena / out of time / low battery -> go home
@@ -651,18 +663,37 @@ class MainMission:
     # -- internals: the way home ----------------------------------------------------
 
     def _return_path(self, grid: PlanningGrid, map_grid: dict, pose: Tuple[float, float]):
-        """Path to the entry; while rerouting, around the blocked spots and/or
-        on the map without wall memory -- the plain plan if that finds none."""
+        """Path to the entry. While rerouting: round the blocked spots and/or
+        on the map without wall memory. Then the plain plan; then without wall
+        memory; then with the flown track forced free; last, the flown track
+        itself backwards. None only without any of them (no map, no track)."""
         c = self.config
         goal = (self._entry.x, self._entry.y)
+        snap = c.explore.snap_radius_m
         if self._return_avoid or self._return_raw:
             g = self._raw_planning_grid(map_grid) if self._return_raw else grid
             if self._return_avoid:
                 g = g.with_blocked(self._return_avoid, c.return_avoid_radius_m, keep=pose, keep_radius_m=0.3)
-            path = plan_path(g, pose, goal, c.explore.snap_radius_m)
+            path = plan_path(g, pose, goal, snap)
             if path is not None:
                 return path
-        return plan_path(grid, pose, goal, c.explore.snap_radius_m)
+        path = plan_path(grid, pose, goal, snap)
+        if path is not None:
+            return path
+        raw = self._raw_planning_grid(map_grid)
+        path = plan_path(raw, pose, goal, snap)
+        if path is not None:
+            return path
+        trail = self._trail + [pose]
+        if len(trail) >= 2:
+            path = plan_path(raw.with_trail(trail, c.trail_radius_m), pose, goal, snap)
+            if path is not None:
+                self.detail = "no path on the map -- home along the map + the flown track"
+                return path
+        path = trail_path(self._trail, pose)
+        if path is not None:
+            self.detail = "no path on the map -- flying the flown track back to the entry"
+        return path
 
     def _raw_planning_grid(self, map_grid: dict) -> PlanningGrid:
         if self._raw_grid is None or self._raw_source is not map_grid:
@@ -798,6 +829,8 @@ class MainMission:
             self._est_return_at = now
             grid = self._planning_grid(map_grid)
             path = plan_path(grid, pose, (self._entry.x, self._entry.y), c.explore.snap_radius_m)
+            if path is None:
+                path = trail_path(self._trail, pose)  # the flown track home
             if path is not None:
                 length = path_length(path)
             elif self._est_return_s is not None:

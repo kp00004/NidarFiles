@@ -502,3 +502,45 @@ class TestTurnBack:
     def test_no_limit_no_turn_back(self):
         m = airborne(replace(self.CFG_T, flight_limit_s=None))
         assert m._turnback_reason(10000.0, (2.5, 0.0), ROOM) is None
+
+
+def phantom_wall_room():
+    """The open 6 m room with a wall drawn right across it at x = 1.5 (a map
+    artefact: the drone flew through there)."""
+    g = open_room()
+    data = list(g["data"])
+    for r in range(60):
+        for c in range(60):
+            if 44 <= c <= 45:  # x = 1.4 .. 1.6
+                data[r * 60 + c] = 100
+    return {"info": g["info"], "data": data}
+
+
+class TestReturnAlongTheTrack:
+    def test_phantom_wall_on_the_way_home_uses_the_flown_track(self):
+        grid = phantom_wall_room()
+        m, t = _returning_from(ROOM, (2.5, 0.0), CFG)  # flew out over the clean map
+        m._trail = [(0.0, 0.0), (0.5, 0.0), (1.0, 0.0), (1.5, 0.0), (2.0, 0.0), (2.5, 0.0)]
+        m._follower.clear()
+        m._last_plan = -math.inf
+        m.tick(t + 0.1, flying(pos=(2.5, 0.0, 1.0)), seen(pose=(2.5, 0.0, 0.0), grid=grid))
+        assert m.state == RETURNING, m.detail
+        assert m._follower.path and min(p[0] for p in m._follower.path) < 0.5
+        assert "flown track" in m.detail
+
+    def test_trail_path_takes_the_shortcut_where_the_track_crossed(self):
+        from explore_logic import trail_path
+        # out east along y=0, a loop north and back down to (2, 0.1)
+        trail = [(x * 0.5, 0.0) for x in range(7)] + [(3.0, 1.0), (2.0, 1.0), (2.0, 0.1)]
+        path = trail_path(trail, (2.0, 0.15))
+        assert path[-1] == (0.0, 0.0)
+        assert max(p[1] for p in path) < 0.2  # straight back along y=0, not round the loop
+        assert trail_path([], (1.0, 1.0)) is None
+
+    def test_with_trail_opens_the_flown_corridor_only(self):
+        from explore_logic import ExploreConfig, PlanningGrid, plan_path
+        g = PlanningGrid(phantom_wall_room(), ExploreConfig(hard_clearance_m=0.3))
+        assert plan_path(g, (2.5, 0.0), (0.0, 0.0), 1.0) is None
+        t = g.with_trail([(0.0, 0.0), (2.5, 0.0)], 0.25)
+        assert plan_path(t, (2.5, 0.0), (0.0, 0.0), 1.0) is not None
+        assert not t.free(t.cell((1.5, 1.5)))  # the rest of the phantom wall stays

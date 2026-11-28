@@ -385,6 +385,31 @@ class PlanningGrid:
         out.blocked = blocked
         return out
 
+    def with_trail(self, trail: Sequence[Point], radius_m: float) -> "PlanningGrid":
+        """A copy where every cell within radius_m of the flown track `trail`
+        (consecutive points joined) is traversable: the drone has been there,
+        so a wall the map now draws across it is a map artefact (drift, a
+        wall drawn twice) -- Gazebo annex5 run 20261128_204733 found 'no path
+        back to the entry' 1 m from the entry column it had flown up."""
+        out = copy.copy(self)
+        blocked = bytearray(self.blocked)
+        reach = math.ceil(radius_m / self.res)
+        step = self.res / 2
+        for a, b in zip(trail, trail[1:] if len(trail) > 1 else trail):
+            n = max(1, math.ceil(math.hypot(b[0] - a[0], b[1] - a[1]) / step))
+            for k in range(n + 1):
+                p = (a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n)
+                c0 = self.cell(p)
+                for dr in range(-reach, reach + 1):
+                    for dc in range(-reach, reach + 1):
+                        c = (c0[0] + dc, c0[1] + dr)
+                        if self.inside(c):
+                            q = self.center(c)
+                            if math.hypot(q[0] - p[0], q[1] - p[1]) <= radius_m:
+                                blocked[c[1] * self.width + c[0]] = 0
+        out.blocked = blocked
+        return out
+
     # -- geometry -----------------------------------------------------------------
     def cell(self, p: Point) -> Cell:
         return (math.floor((p[0] - self.origin[0]) / self.res), math.floor((p[1] - self.origin[1]) / self.res))
@@ -1020,7 +1045,7 @@ def _point_along(path: Sequence[Point], index: int, pose: Point, distance: float
 
 __all__ = [
     "Choice", "EntryPose", "ExploreConfig", "Explorer", "FollowCommand", "FollowConfig",
-    "PathFollower", "PlanningGrid", "WallMemory", "scan_sector_points", "scan_slide", "normalize_grid", "path_length", "plan_path", "wrap",
+    "PathFollower", "PlanningGrid", "WallMemory", "scan_sector_points", "scan_slide", "trail_path", "normalize_grid", "path_length", "plan_path", "wrap",
 ]
 
 
@@ -1362,3 +1387,51 @@ class GridThenFrontierExplorer:
             self.active = self.frontier
             self.fallbacks += 1
         return choice
+
+
+def trail_path(trail: Sequence[Point], start: Point, link_m: float = 0.6) -> Optional[List[Point]]:
+    """The shortest way from `start` back to trail[0] (the entry) along the
+    flown track: consecutive points are joined, and so are points closer
+    than link_m (where the track crossed itself). Dijkstra over the track
+    points; None without a track. The last resort for the way home: every
+    leg of it has been flown."""
+    if not trail:
+        return None
+    n = len(trail)
+    cell = link_m
+    buckets: Dict[Tuple[int, int], List[int]] = {}
+    for i, (x, y) in enumerate(trail):
+        buckets.setdefault((math.floor(x / cell), math.floor(y / cell)), []).append(i)
+    nearest = min(range(n), key=lambda i: (trail[i][0] - start[0]) ** 2 + (trail[i][1] - start[1]) ** 2)
+    dist = {nearest: 0.0}
+    prev: Dict[int, int] = {}
+    heap = [(0.0, nearest)]
+    done = set()
+    while heap:
+        d, i = heapq.heappop(heap)
+        if i in done:
+            continue
+        done.add(i)
+        if i == 0:
+            break
+        x, y = trail[i]
+        nbrs = [j for j in (i - 1, i + 1) if 0 <= j < n]
+        bx, by = math.floor(x / cell), math.floor(y / cell)
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for j in buckets.get((bx + dx, by + dy), ()):
+                    if j != i and math.hypot(trail[j][0] - x, trail[j][1] - y) <= link_m:
+                        nbrs.append(j)
+        for j in nbrs:
+            nd = d + math.hypot(trail[j][0] - x, trail[j][1] - y)
+            if nd < dist.get(j, math.inf):
+                dist[j] = nd
+                prev[j] = i
+                heapq.heappush(heap, (nd, j))
+    if 0 not in dist:
+        return None
+    chain = [0]
+    while chain[-1] != nearest:
+        chain.append(prev[chain[-1]])
+    chain.reverse()
+    return [start] + [trail[i] for i in chain]
