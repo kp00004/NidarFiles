@@ -723,7 +723,7 @@ class Explorer:
         # Rank by FLYING distance, not straight-line: in a maze a frontier
         # 2 m away through a wall can be 12 m round, and as the drone moved
         # the straight-line order flipped -- it ping-ponged between two goals
-        # for minutes (Gazebo annex5 run 20261128_211538, 2026-11-29).
+        # for minutes (Gazebo annex5 run 20261128_211327, 2026-11-29).
         reachable = grid.distances_from(pose, c.snap_radius_m)
         scored = self._by_path_distance(scored, grid, reachable, pose)
         # local-first (apply_sweep_radius), the far ones only as fallbacks
