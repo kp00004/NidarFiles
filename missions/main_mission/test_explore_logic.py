@@ -5,6 +5,7 @@ import pytest
 
 from explore_logic import (
     EntryPose, ExploreConfig, Explorer, FollowConfig, PathFollower, PlanningGrid, WallMemory, plan_path,
+    scan_slide,
 )
 
 
@@ -367,3 +368,59 @@ class TestScanSectors:
         from explore_logic import scan_sector_points
         pts = scan_sector_points([0.1, float("nan"), 0.0, 13.0, 1.0], 0.0, 0.01, 0.2, 12.0, 5.0)
         assert pts == [(1.0 * math.cos(0.04), 1.0 * math.sin(0.04))]
+
+
+class TestScanSlide:
+    """The live-scan guard on each step (FollowConfig.scan_stop_m)."""
+
+    def test_wall_ahead_stops_the_step_short(self):
+        t = scan_slide((0.0, 0.0), (0.6, 0.0), [(0.7, 0.0), (0.7, 0.1), (0.7, -0.1)], 0.45)
+        assert t[0] == pytest.approx(0.25, abs=0.02) and abs(t[1]) < 0.05
+
+    def test_already_too_close_ahead_does_not_move_closer(self):
+        t = scan_slide((0.0, 0.0), (0.6, 0.0), [(0.3, 0.0)], 0.45)
+        assert t[0] <= 1e-9
+
+    def test_side_wall_lets_it_slide_along_and_away(self):
+        # 0.39 m from a wall on the left, step nearly parallel and slightly towards it
+        wall = [(x / 10, 0.39) for x in range(-5, 12)]
+        t = scan_slide((0.0, 0.0), (0.55, 0.03), wall, 0.45)
+        assert t[0] > 0.3  # still makes progress along the corridor
+        assert t[1] <= 0.03  # and does not get closer to the wall
+
+    def test_g7_return_stall_short_angled_step_still_moves(self):
+        # annex5 run 162248: 0.39-0.41 m from the east wall, a 0.13 m carrot
+        # 15 deg towards it -- the old stop cut the whole step every tick
+        wall = [(0.4, y / 10) for y in range(-8, 5)]
+        t = scan_slide((0.0, 0.0), (0.034, -0.126), wall, 0.45)
+        assert math.hypot(*t) > 0.1
+
+    def test_centred_in_a_1m_corridor_nothing_changes(self):
+        walls = [(x / 10, 0.46) for x in range(-5, 12)] + [(x / 10, -0.46) for x in range(-5, 12)]
+        assert scan_slide((0.0, 0.0), (0.6, 0.0), walls, 0.45) == pytest.approx((0.6, 0.0))
+
+    def test_never_lengthens_the_step(self):
+        import random
+        rng = random.Random(1)
+        for _ in range(200):
+            pts = [(rng.uniform(-1, 1), rng.uniform(-1, 1)) for _ in range(8)]
+            tgt = (rng.uniform(-0.6, 0.6), rng.uniform(-0.6, 0.6))
+            t = scan_slide((0.0, 0.0), tgt, pts, 0.45)
+            assert math.hypot(*t) <= math.hypot(*tgt) + 1e-9
+
+
+class TestRerouteHelpers:
+    def test_with_blocked_blocks_a_disc_but_keeps_the_drone(self):
+        g = PlanningGrid(CORRIDOR, ExploreConfig(hard_clearance_m=0.3))
+        assert g.free(g.cell((1.5, 0.6)))
+        b = g.with_blocked([(1.5, 0.6)], 0.3, keep=(1.3, 0.6), keep_radius_m=0.15)
+        assert not b.free(b.cell((1.55, 0.6)))
+        assert b.free(b.cell((1.3, 0.6)))
+        assert g.free(g.cell((1.5, 0.6)))  # the original is untouched
+        assert plan_path(b, (0.5, 0.65), (2.5, 0.65), 1.0) is None
+
+    def test_point_ahead_along_the_path(self):
+        f = PathFollower(FollowConfig())
+        f.set_path([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)], 0.0)
+        assert f.point_ahead((0.2, 0.0), 0.5) == pytest.approx((0.7, 0.0))
+        assert f.point_ahead((0.8, 0.0), 0.5) == pytest.approx((1.0, 0.3))
