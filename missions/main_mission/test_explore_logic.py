@@ -399,6 +399,17 @@ class TestScanSlide:
         walls = [(x / 10, 0.46) for x in range(-5, 12)] + [(x / 10, -0.46) for x in range(-5, 12)]
         assert scan_slide((0.0, 0.0), (0.6, 0.0), walls, 0.45) == pytest.approx((0.6, 0.0))
 
+    def test_step_round_a_wall_end_keeps_off_the_tip(self):
+        # tip 0.3 m ahead, 0.3 m to the side: the step's END is 0.42 m from it
+        # but the step passes 0.3 m from it on the way
+        tip = (0.3, 0.3)
+        t = scan_slide((0.0, 0.0), (0.6, 0.0), [tip], 0.40)
+        vx, vy = t
+        vv = vx * vx + vy * vy
+        u = max(0.0, min(1.0, (tip[0] * vx + tip[1] * vy) / vv))
+        assert math.hypot(tip[0] - u * vx, tip[1] - u * vy) >= 0.40 - 1e-6
+        assert vx > 0.2  # still moves on, away from the tip
+
     def test_never_lengthens_the_step(self):
         import random
         rng = random.Random(1)

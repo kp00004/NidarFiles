@@ -896,7 +896,8 @@ def scan_sector_points(ranges: Sequence[float], angle_min: float, angle_incremen
 
 def scan_slide(pose: Point, target: Point, points: Sequence[Point], keepout_m: float, passes: int = 2) -> Point:
     """`target` with the part of the step pose -> target that would bring the
-    drone closer than keepout_m to any of `points` (map frame) removed. Only
+    drone (anywhere along the straight step) closer than keepout_m to any of
+    `points` (map frame) removed. Only
     the component towards a point is cut (never more than the step has), so
     the step never gets longer: head-on it stops keepout_m short, along a
     wall it keeps going and edges away from it."""
@@ -911,8 +912,14 @@ def scan_slide(pose: Point, target: Point, points: Sequence[Point], keepout_m: f
             d = math.hypot(wx, wy)
             if d < 1e-6 or d > keepout_m + math.hypot(vx, vy):
                 continue
-            if math.hypot(wx - vx, wy - vy) >= keepout_m - 1e-9:
-                continue  # the step's end stays clear of this point
+            # closest approach of the straight step to the point (not only
+            # its end: a step round a wall end can pass the tip mid-way --
+            # Gazebo annex5 run 20261128_203740, props clipped the tip at
+            # (13.5, 1.5) with the step's end 0.4 m clear)
+            vv = vx * vx + vy * vy
+            u = 0.0 if vv < 1e-12 else max(0.0, min(1.0, (wx * vx + wy * vy) / vv))
+            if math.hypot(wx - u * vx, wy - u * vy) >= keepout_m - 1e-9:
+                continue  # the whole step stays clear of this point
             nx, ny = wx / d, wy / d
             toward = vx * nx + vy * ny
             excess = toward - max(0.0, d - keepout_m)
