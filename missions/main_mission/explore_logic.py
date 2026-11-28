@@ -405,8 +405,11 @@ class PlanningGrid:
                         c = (c0[0] + dc, c0[1] + dr)
                         if self.inside(c):
                             q = self.center(c)
-                            if math.hypot(q[0] - p[0], q[1] - p[1]) <= radius_m:
-                                blocked[c[1] * self.width + c[0]] = 0
+                            i = c[1] * self.width + c[0]
+                            # a wall the map shows NOW stays: freeing it let
+                            # A* cut a wall corner the track passed close to
+                            if not self.occupied[i] and math.hypot(q[0] - p[0], q[1] - p[1]) <= radius_m:
+                                blocked[i] = 0
         out.blocked = blocked
         return out
 

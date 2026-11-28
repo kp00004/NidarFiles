@@ -539,8 +539,26 @@ class TestReturnAlongTheTrack:
 
     def test_with_trail_opens_the_flown_corridor_only(self):
         from explore_logic import ExploreConfig, PlanningGrid, plan_path
-        g = PlanningGrid(phantom_wall_room(), ExploreConfig(hard_clearance_m=0.3))
+        # the phantom wall with a 0.4 m gap at y = 0: too narrow for the
+        # planner's clearance, but the drone flew through it
+        g0 = phantom_wall_room()
+        data = list(g0["data"])
+        for r in range(28, 32):  # y = -0.2 .. 0.2
+            for c in (44, 45):
+                data[r * 60 + c] = 0
+        g = PlanningGrid({"info": g0["info"], "data": data}, ExploreConfig(hard_clearance_m=0.3))
         assert plan_path(g, (2.5, 0.0), (0.0, 0.0), 1.0) is None
         t = g.with_trail([(0.0, 0.0), (2.5, 0.0)], 0.25)
         assert plan_path(t, (2.5, 0.0), (0.0, 0.0), 1.0) is not None
         assert not t.free(t.cell((1.5, 1.5)))  # the rest of the phantom wall stays
+        # a wall the map shows now is never opened, even on the track
+        solid = PlanningGrid(phantom_wall_room(), ExploreConfig(hard_clearance_m=0.3))
+        assert plan_path(solid.with_trail([(0.0, 0.0), (2.5, 0.0)], 0.25), (2.5, 0.0), (0.0, 0.0), 1.0) is None
+
+    def test_stalled_return_falls_back_to_flying_the_track(self):
+        m, t = _returning_from(ROOM, (2.5, 0.0), CFG)
+        m._trail = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (2.5, 0.0)]
+        m._return_reroutes = CFG.return_max_reroutes
+        m._reroute_return(t, m._planning_grid(ROOM), ROOM, (2.5, 0.0))
+        assert m._return_track_only and "flown track" in m.detail
+        assert m._follower.path[-1] == (0.0, 0.0) and (1.0, 1.0) in m._follower.path

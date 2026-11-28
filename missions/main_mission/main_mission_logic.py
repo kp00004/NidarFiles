@@ -352,6 +352,7 @@ class MainMission:
         self._return_avoid: List[Tuple[float, float]] = []  # spots the return could not get past
         self._return_raw = False  # plan the return without wall memory
         self._return_reroutes = 0
+        self._return_track_only = False  # fly the flown track itself home (after the reroutes failed)
         self._return_track: deque = deque()  # (now, path left to the entry)
 
     # -- operator commands ----------------------------------------------------
@@ -678,6 +679,10 @@ class MainMission:
         c = self.config
         goal = (self._entry.x, self._entry.y)
         snap = c.explore.snap_radius_m
+        if self._return_track_only:
+            path = trail_path(self._trail, pose)
+            if path is not None:
+                return path
         if self._return_avoid or self._return_raw:
             g = self._raw_planning_grid(map_grid) if self._return_raw else grid
             if self._return_avoid:
@@ -730,9 +735,22 @@ class MainMission:
         c = self.config
         self._return_track.clear()  # a fresh window either way
         if self._return_reroutes >= c.return_max_reroutes:
-            # back off and start over: forget the avoided spots and the raw
-            # map, replan the plain way home (the map may have improved)
+            if not self._return_track_only and len(self._trail) >= 2:
+                # the map's routes all failed: fly the flown track itself home
+                # (Gazebo annex5 run 20261128_221221: the track-forced plan cut
+                # a wall corner next to the entry and hovered there 5+ min)
+                self._return_track_only = True
+                path = trail_path(self._trail, pose)
+                self._follower.clear()
+                if path is not None:
+                    self._follower.set_path(path, now, pauses=False)
+                self._last_plan = now
+                self.detail = "return still blocked -- flying the flown track back to the entry"
+                return
+            # back off and start over: forget the avoided spots, the raw map
+            # and the track, replan the plain way home (the map may have improved)
             self._return_avoid, self._return_raw, self._return_reroutes = [], False, 0
+            self._return_track_only = False
             self._return_cycles += 1
             self._follower.clear()
             self._last_plan = -math.inf
