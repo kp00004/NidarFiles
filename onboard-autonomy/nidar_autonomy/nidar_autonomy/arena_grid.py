@@ -508,8 +508,9 @@ class EdgeMemory:
         """State of one edge this update, from its _edge_counts."""
         wall, free, clear, line = counts
         if key in self.flown:
-            # flown through: open, whatever a drifted wall nearby says
-            return _classify(wall, free)
+            # the drone flew through it: no wall can stand across its own
+            # path, whatever a drifted wall nearby makes the map say
+            return OPEN
         raw = _classify(wall, free, line)
         if max(wall, line) >= self.min_samples:
             self.strong[key] = self.strong.get(key, 0) + 1

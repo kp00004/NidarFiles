@@ -131,6 +131,11 @@ class MainConfig:
     trail_step_m: float = 0.3
     trail_radius_m: float = 0.25
     entry_tolerance_m: float = 0.4  # "back at the entry" -> LAND
+    # Grid snapping: fly home to where the entry really is (the recorded entry
+    # + the SLAM drift measured against the 1 m arena grid), not to where the
+    # drifted SLAM frame puts it (run 20261129_003547 landed 0.59 m off).
+    # Bounded here as well as in grid_snap; 0 = off.
+    max_drift_correction_m: float = 0.65  # grid_snap: <= 0.45 per arena axis
     replan_period_s: float = 3.0  # while following a path
     idle_replan_s: float = 1.0  # while holding without one (the map updates ~1 Hz)
     exploration_done_cycles: int = 3  # replans in a row with nothing reachable
@@ -288,6 +293,10 @@ class Perception:
     # the LiDAR frame, and its age; None = no scan
     scan_points: Optional[Tuple[Tuple[float, float], ...]] = None
     scan_age_s: Optional[float] = None
+    # SLAM drift measured against the arena's 1 m grid (nidar_autonomy.grid_snap):
+    # (dx, dy) map frame, where the SLAM frame puts a point minus where it
+    # really is. None = no grid snapping (treated as zero).
+    drift: Optional[Tuple[float, float]] = None
 
 
 @dataclass(frozen=True)
@@ -322,6 +331,7 @@ class MainMission:
         self._est_return_s: Optional[float] = None  # latest estimate of the time home (s)
         self._est_return_at = -math.inf
         self._entry: Optional[EntryPose] = None
+        self._drift: Tuple[float, float] = (0.0, 0.0)  # grid-snap drift (Perception.drift), bounded
         self._speed_sent: Optional[float] = None
         self._transform = SimilarityTransform2D(
             smoothing=config.transform_smoothing, fit_scale=config.transform_fit_scale,
@@ -426,6 +436,7 @@ class MainMission:
 
     def tick(self, now: float, snap: VehicleSnapshot, seen: Perception) -> List[Action]:
         self._snap, self._seen = snap, seen
+        self._drift = self._bounded_drift(seen)
         if self.state == SETTING_GUIDED:
             if not self._link_ok(snap):
                 return self._fail("FCU link lost while setting GUIDED")
@@ -508,7 +519,8 @@ class MainMission:
         pose = self._seen.slam_pose
         to_entry = None
         if self._entry is not None and pose is not None:
-            to_entry = round(math.hypot(pose[0] - self._entry.x, pose[1] - self._entry.y), 2)
+            hx, hy = self._home()
+            to_entry = round(math.hypot(pose[0] - hx, pose[1] - hy), 2)
         return {
             "scenario": self.mission_id,
             "state": self.state,
@@ -539,7 +551,8 @@ class MainMission:
             if not self._slam_ok(seen):
                 return self._land(now, "no SLAM pose at take-off altitude -- landing", FAILED)
             x, y, yaw = seen.slam_pose
-            self._entry = EntryPose(x, y, yaw)
+            dx, dy = self._bounded_drift(seen)
+            self._entry = EntryPose(x - dx, y - dy, yaw)  # where it really is (drift ~0 this early)
             self.state = EXPLORING
             self._explore_started = now
             self.detail = f"at {altitude:.2f} m -- entry recorded, exploring"
@@ -630,7 +643,7 @@ class MainMission:
                             f"exploring: goal ({choice.goal[0]:.1f}, {choice.goal[1]:.1f}), "
                             f"{path_length(choice.path):.1f} m, {choice.frontier_count} frontier(s)"
                         )
-            elif math.hypot(x - entry.x, y - entry.y) > c.entry_tolerance_m:  # RETURNING: path home on the newest map
+            elif math.hypot(x - self._home()[0], y - self._home()[1]) > c.entry_tolerance_m:  # RETURNING: path home on the newest map
                 path = self._return_path(grid, seen.map_grid, (x, y))
                 if path is None:
                     if not self._follower.path:
@@ -639,7 +652,7 @@ class MainMission:
                     self._follower.set_path(path, now, pauses=False)
 
         if self.state == RETURNING:
-            if math.hypot(x - entry.x, y - entry.y) <= c.entry_tolerance_m:
+            if math.hypot(x - self._home()[0], y - self._home()[1]) <= c.entry_tolerance_m:
                 return self._land(now, f"back at the entry ({self._return_reason}) -- landing", COMPLETE)
             if now > self._return_deadline and not self._return_overtime:
                 # only a warning: the drone keeps flying home (kp 2026-11-28)
@@ -679,7 +692,7 @@ class MainMission:
         memory; then with the flown track forced free; last, the flown track
         itself backwards. None only without any of them (no map, no track)."""
         c = self.config
-        goal = (self._entry.x, self._entry.y)
+        goal = self._home()
         snap = c.explore.snap_radius_m
         if self._return_track_only:
             path = trail_path(self._trail, pose)
@@ -761,7 +774,7 @@ class MainMission:
             return
         self._return_reroutes += 1
         spot = self._follower.point_ahead(pose, c.return_avoid_ahead_m)
-        goal = (self._entry.x, self._entry.y)
+        goal = self._home()
         tries = []
         if spot is not None:
             tries.append((self._return_avoid + [spot], self._return_raw))
@@ -856,7 +869,7 @@ class MainMission:
         if now - self._est_return_at >= c.turnback_check_s:
             self._est_return_at = now
             grid = self._planning_grid(map_grid)
-            path = plan_path(grid, pose, (self._entry.x, self._entry.y), c.explore.snap_radius_m)
+            path = plan_path(grid, pose, self._home(), c.explore.snap_radius_m)
             if path is None:
                 path = trail_path(self._trail, pose)  # the flown track home
             if path is not None:
@@ -864,7 +877,7 @@ class MainMission:
             elif self._est_return_s is not None:
                 return self._est_return_s
             else:
-                length = 2.0 * math.hypot(pose[0] - self._entry.x, pose[1] - self._entry.y)
+                length = 2.0 * math.hypot(pose[0] - self._home()[0], pose[1] - self._home()[1])
             self._est_return_s = length / c.return_speed_mps + c.return_allowance_s
         return self._est_return_s
 
@@ -1060,6 +1073,19 @@ class MainMission:
 
     def _link_ok(self, snap: VehicleSnapshot) -> bool:
         return snap.fcu_connected and snap.state_age_s is not None and snap.state_age_s <= self.config.state_stale_s
+
+    def _bounded_drift(self, seen: Perception) -> Tuple[float, float]:
+        lim = self.config.max_drift_correction_m
+        if seen.drift is None or lim <= 0:
+            return 0.0, 0.0
+        dx, dy = seen.drift
+        n = math.hypot(dx, dy)
+        return (dx, dy) if n <= lim else (dx * lim / n, dy * lim / n)
+
+    def _home(self) -> Tuple[float, float]:
+        """The entry in the SLAM frame NOW: where the SLAM pose will be when
+        the drone is really back at the entry (recorded entry + drift)."""
+        return self._entry.x + self._drift[0], self._entry.y + self._drift[1]
 
     def _slam_ok(self, seen: Perception) -> bool:
         return seen.slam_pose is not None and seen.slam_age_s is not None and seen.slam_age_s <= self.config.slam_stale_s

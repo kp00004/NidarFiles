@@ -33,7 +33,11 @@ Parameters:
   arena_rate_hz        1 m arena grid packets (TUNNEL ARENA_GRID, arena_grid.py)
                        per second (default 1.0; 0 = off). The grid itself is
                        recomputed from the latest /map every arena_period_s
-                       (default 3 s) on a worker thread.
+                       (default 3 s) on a worker thread. Walls are sticky
+                       (arena_grid.EdgeMemory): a wall SLAM fades on a revisit
+                       stays until the drone flies through that edge (its
+                       track = TF map -> laser at 5 Hz, corrected for SLAM
+                       drift against the 1 m grid by grid_snap.GridSnap).
   allow_param_write    true = the GCS Setup page may WRITE Pixhawk parameters
                        (bench only, `start_jetson.sh --setup`; refused while
                        armed or a mission runs). Reads are always answered.
@@ -63,6 +67,7 @@ from std_msgs.msg import String
 from .param_bridge_logic import addressed_to_jetson, refusal, typed_value
 from .radio_command_logic import CommandGate, Decision, Readiness
 from .arena_grid import Alignment, EdgeMemory, OccupancyMap, build_grid, estimate_alignment
+from .grid_snap import GridSnap, scan_points
 from .map_grid import coarsen
 from .radio_telemetry import (
     DEFAULT_ARENA_RATE_HZ,
@@ -169,6 +174,8 @@ class RadioCommandNode(Node):
         # Sticky arena walls (arena_grid.EdgeMemory): a wall SLAM fades on a
         # revisit stays in the grid until the drone flies through that edge.
         self._arena_memory = EdgeMemory()
+        self._grid_snap = GridSnap()  # SLAM drift vs the 1 m grid, for the track
+        self._snap_scan_at = -1e9
         self._param_text_id = 0
 
         self._gate = CommandGate()
@@ -303,6 +310,21 @@ class RadioCommandNode(Node):
         self._telemetry.update_scan(
             time.monotonic(), sectors, int(msg.range_min * 100), int(msg.range_max * 100)
         )
+        now = time.monotonic()
+        al = self._arena_alignment
+        if al is None or self._tf_buffer is None or now - self._snap_scan_at < 0.2:
+            return
+        self._snap_scan_at = now
+        try:
+            t = self._tf_buffer.lookup_transform("map", "laser", Time())
+        except Exception:  # noqa: BLE001 -- no SLAM running / not yet
+            return
+        q = t.transform.rotation
+        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        pose = (t.transform.translation.x, t.transform.translation.y, yaw)
+        self._grid_snap.update(
+            al, pose, scan_points(msg.ranges, msg.angle_min, msg.angle_increment, msg.range_min, msg.range_max)
+        )
 
     def _on_map(self, msg: OccupancyGrid) -> None:
         self._latest_map = msg  # the arena worker picks up the newest one
@@ -352,7 +374,7 @@ class RadioCommandNode(Node):
             t = self._tf_buffer.lookup_transform("map", "laser", Time())
         except Exception:  # noqa: BLE001 -- no SLAM running / not yet
             return
-        self._arena_memory.add_pose(t.transform.translation.x, t.transform.translation.y)
+        self._arena_memory.add_pose(*self._grid_snap.corrected(t.transform.translation.x, t.transform.translation.y))
 
     def _update_slam_pose(self) -> None:
         if self._tf_buffer is None:

@@ -583,3 +583,35 @@ class TestReturnAlongTheTrack:
         m._reroute_return(t, m._planning_grid(ROOM), ROOM, (2.5, 0.0))
         assert m._return_track_only and "flown track" in m.detail
         assert m._follower.path[-1] == (0.0, 0.0) and (1.0, 1.0) in m._follower.path
+
+
+class TestGridSnapHome:
+    """Grid snapping (Perception.drift): the way home flies to where the
+    entry really is -- the recorded entry + the SLAM drift -- not to where
+    the drifted SLAM frame puts it (run 20261129_003547 landed 0.59 m off)."""
+
+    def _drifted(self, drift, pose):
+        return Perception(ROOM, 0.5, pose, 0.1, None, None, drift)
+
+    def test_does_not_land_at_the_drifted_entry(self):
+        m = airborne()
+        t = 3.0 + CFG.explore_budget_s + 1
+        m.tick(t, flying(pos=(2.0, 0.0, 1.0)), self._drifted((0.5, 0.0), (2.0, 0.0, 0.0)))
+        assert m.state == RETURNING
+        # the SLAM pose reads the recorded entry, but the drone is really 0.5 m off it
+        m.tick(t + 1, flying(pos=(0.0, 0.0, 1.0)), self._drifted((0.5, 0.0), (0.0, 0.0, 0.0)))
+        assert m.state == RETURNING
+        assert m.status(t + 1)["distance_to_entry_m"] == pytest.approx(0.5)
+        # where the SLAM pose reads entry + drift, it is really at the entry: land
+        actions = m.tick(t + 2, flying(pos=(0.5, 0.0, 1.0)), self._drifted((0.5, 0.0), (0.5, 0.0, 0.0)))
+        assert actions == [Action("set_mode", LAND)]
+
+    def test_drift_is_bounded(self):
+        m = airborne(MainConfig(max_drift_correction_m=0.3))
+        m.tick(4.0, flying(), self._drifted((3.0, 4.0), (0.0, 0.0, 0.0)))
+        assert m._home() == pytest.approx((0.18, 0.24))
+
+    def test_off_means_the_recorded_entry(self):
+        m = airborne(MainConfig(max_drift_correction_m=0.0))
+        m.tick(4.0, flying(), self._drifted((0.4, 0.0), (0.0, 0.0, 0.0)))
+        assert m._home() == (0.0, 0.0)

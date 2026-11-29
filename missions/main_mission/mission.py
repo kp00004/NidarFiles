@@ -47,7 +47,9 @@ from tf2_ros import Buffer, TransformException, TransformListener  # noqa: E402
 
 from explore_logic import ExploreConfig, FollowConfig, scan_sector_points  # noqa: E402
 from main_mission_logic import MainConfig, MainMission, Perception  # noqa: E402
+from nidar_autonomy.arena_grid import OccupancyMap, estimate_alignment  # noqa: E402
 from nidar_autonomy.ardupilot_vehicle import ArduCopterVehicle  # noqa: E402
+from nidar_autonomy.grid_snap import GridSnap, scan_points  # noqa: E402
 from nidar_autonomy.flight_command import FlightCommandClient  # noqa: E402
 from nidar_autonomy.geometry import yaw_from_quaternion  # noqa: E402
 from nidar_autonomy.mission_selection import MissionSelection  # noqa: E402
@@ -142,6 +144,12 @@ EKF_ORIGIN = (12.9165, 79.1325, 216.0)
 BODY_FRAME = os.environ.get("NIDAR_BODY_FRAME", "laser")
 SCAN_TOPIC = os.environ.get("NIDAR_SCAN_TOPIC", "/scan")  # the RPLIDAR / Gazebo LiDAR (frame = BODY_FRAME)
 MAP_FRAME = "map"
+# Grid snapping (nidar_autonomy.grid_snap): the SLAM drift measured from the
+# live scan against the arena's 1 m grid; the way home flies to the real
+# entry. NIDAR_GRID_SNAP=0 turns it off.
+GRID_SNAP = os.environ.get("NIDAR_GRID_SNAP", "1") != "0"
+GRID_SNAP_ALIGN_PERIOD_S = 3.0  # arena alignment refit from /map (worker thread)
+GRID_SNAP_SCAN_PERIOD_S = 0.2  # scans used at most this often
 
 _CONFLICTING_NODES = ("mission_state_node",)
 _LAST_RESORT = " -- TAKE OVER ON THE RC TRANSMITTER"
@@ -182,6 +190,12 @@ class MainMissionNode(Node):
         self._last_logged = (self._mission.state, self._mission.detail)
         self._map = None  # (dict, monotonic receive time)
         self._scan = None  # (closest return per sector in the LiDAR frame, monotonic receive time)
+        self._grid_snap = GridSnap()
+        self._snap_alignment = None
+        self._snap_scan_at = -1e9
+        self._stop = threading.Event()
+        if GRID_SNAP:
+            threading.Thread(target=self._alignment_loop, daemon=True).start()
 
         self._tf_buffer = Buffer()
         self._tf_listener = TransformListener(self._tf_buffer, self)
@@ -216,6 +230,39 @@ class MainMissionNode(Node):
         pts = scan_sector_points(msg.ranges, msg.angle_min, msg.angle_increment,
                                  max(f.scan_min_range_m, msg.range_min), msg.range_max, f.scan_sector_deg)
         self._scan = (tuple(pts), time.monotonic())
+        al = self._snap_alignment
+        now = time.monotonic()
+        if GRID_SNAP and al is not None and now - self._snap_scan_at >= GRID_SNAP_SCAN_PERIOD_S:
+            self._snap_scan_at = now
+            try:
+                tf = self._tf_buffer.lookup_transform(MAP_FRAME, BODY_FRAME, Time())
+            except TransformException:
+                return
+            t, q = tf.transform.translation, tf.transform.rotation
+            pose = (t.x, t.y, yaw_from_quaternion(q.x, q.y, q.z, q.w))
+            points = scan_points(msg.ranges, msg.angle_min, msg.angle_increment, msg.range_min, msg.range_max)
+            with self._lock:
+                self._grid_snap.update(al, pose, points)
+
+    def _alignment_loop(self) -> None:
+        """The arena grid's alignment for grid snapping, refit from the newest
+        /map every few seconds off the ROS callbacks (~0.05-0.5 s of CPU)."""
+        done = None
+        while not self._stop.wait(GRID_SNAP_ALIGN_PERIOD_S):
+            entry = self._map
+            if entry is None or entry is done:
+                continue
+            done = entry
+            try:
+                g = entry[0]
+                i = g["info"]
+                m = OccupancyMap(g["data"], int(i["width"]), int(i["height"]), float(i["resolution"]),
+                                 float(i["origin"]["position"]["x"]), float(i["origin"]["position"]["y"]))
+                al = estimate_alignment(m, near=self._snap_alignment)
+                if al is not None:
+                    self._snap_alignment = al
+            except Exception as exc:  # noqa: BLE001 -- never take the mission down
+                self.get_logger().error(f"[{_now()}] grid snap alignment failed: {exc!r}")
 
     def _mission_now(self) -> float:
         """The mission's `now`: wall (monotonic) on the drone; sim seconds in
@@ -238,7 +285,10 @@ class MainMissionNode(Node):
             stamp = Time.from_msg(tf.header.stamp)
             age = max(0.0, (self.get_clock().now() - stamp).nanoseconds / 1e9)
         scan, scan_age = (None, None) if self._scan is None else (self._scan[0], time.monotonic() - self._scan[1])
-        return Perception(grid, map_age, pose, age, scan, scan_age)
+        drift = None
+        if GRID_SNAP and self._grid_snap.accepted > 0:
+            drift = self._grid_snap.drift
+        return Perception(grid, map_age, pose, age, scan, scan_age, drift)
 
     def _on_select(self, msg: String) -> None:
         try:
@@ -316,7 +366,7 @@ class MainMissionNode(Node):
         self.get_logger().info(
             f"DBG t={now:.2f} state={self._mission.state} slam={f(seen.slam_pose)} local={f(local)} "
             f"tr={tr.x:.3f},{tr.y:.3f},{tr.yaw:.3f},{tr.scale:.3f},{int(tr.initialized)} goto={f(getattr(self, '_dbg_goto', None))} "
-            f"scan={self._scan_summary(seen)}"
+            f"scan={self._scan_summary(seen)} drift={f(seen.drift)}"
         )
 
     @staticmethod
