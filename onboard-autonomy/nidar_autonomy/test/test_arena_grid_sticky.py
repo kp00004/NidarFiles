@@ -190,3 +190,39 @@ def test_route_none_when_walled_off(maps):
     gs, _ = grids([full], None)
     g = gs[0]
     assert route(g, to_map(0.5, 0.5, 5.0), to_map(40.0, 40.0, 5.0)) is None
+
+
+def _scan_from(walls, a, b, theta_deg, yaw, reach=2.5):
+    """Wall points (arena coords) within reach of arena point (a, b), as
+    LiDAR-frame returns for a LiDAR at map heading yaw (no occlusion)."""
+    th = math.radians(theta_deg)
+    pts = []
+    for o, i, j in walls:
+        for k in range(10):
+            t = (k + 0.5) / 10
+            pa, pb = (i, j + t) if o == "v" else (i + t, j)
+            if math.hypot(pa - a, pb - b) > reach:
+                continue
+            # arena offset -> map frame -> LiDAR frame
+            da, db = pa - a, pb - b
+            mx, my = da * math.cos(th) - db * math.sin(th), da * math.sin(th) + db * math.cos(th)
+            pts.append((mx * math.cos(-yaw) - my * math.sin(-yaw), mx * math.sin(-yaw) + my * math.cos(-yaw)))
+    return pts
+
+
+def test_cell_shift_finds_the_cell_the_scan_fits(maps):
+    """Drift past half a cell (run 20261129_070906, 1.15 m): the corrected pose
+    sits one cell off; the live scan against the grid's walls says which."""
+    from nidar_autonomy.arena_grid import best_cell_shift
+
+    full, _ = maps
+    gs, _ = grids([full], None)
+    g = gs[0]
+    walls = maze_walls()
+    true_cell = (0.5, 2.5)  # the corridor up column 0
+    scan = _scan_from(walls, *true_cell, 5.0, 0.3)
+    claimed = to_map(1.5, 2.5, 5.0)  # one cell east, through the corridor wall
+    shift, n_best, n_zero = best_cell_shift(g, claimed, 0.3, scan)
+    assert shift == (-1, 0) and n_best >= 1.5 * n_zero
+    right = to_map(*true_cell, 5.0)
+    assert best_cell_shift(g, right, 0.3, scan)[0] == (0, 0)

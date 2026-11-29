@@ -57,7 +57,7 @@ from explore_logic import (
     scan_slide,
     trail_path,
 )
-from nidar_autonomy.arena_grid import ArenaGrid, clearance_fn, route, wall_segments
+from nidar_autonomy.arena_grid import ArenaGrid, best_cell_shift, clearance_fn, route, wall_segments
 from nidar_autonomy.geometry import wrap
 from nidar_autonomy.vehicle_snapshot import VehicleSnapshot
 
@@ -137,13 +137,21 @@ class MainConfig:
     # + the SLAM drift measured against the 1 m arena grid), not to where the
     # drifted SLAM frame puts it (run 20261129_003547 landed 0.59 m off).
     # Bounded here as well as in grid_snap; 0 = off.
-    max_drift_correction_m: float = 0.65  # grid_snap: <= 0.45 per arena axis
+    max_drift_correction_m: float = 1.6  # grid_snap: <= 1.5 per arena axis (tracked past half a cell)
     # The way home through the 1 m arena grid when it has an OPEN way: cell
     # centre to cell centre, followed with the drift-corrected pose (the map's
     # own walls near the entry are drawn twice by then -- run 20261129_013150
     # sat 250 s 'blocked' 1.5 m from the entry with 0.6 m of SLAM drift).
     arena_return: bool = True
     arena_return_retry_s: float = 60.0  # after it got stuck: the map's way home this long
+    # Whole-cell check of the corrected pose (arena_grid.best_cell_shift): a
+    # neighbouring cell whose WALL edges fit the live scan clearly better
+    # (>= this many returns and this many times the current cell's), twice
+    # in a row, moves the pose there. Run 20261129_070906: SLAM slipped 1.15 m,
+    # the drift estimate (modulo 1 m) put the drone one cell west of where it
+    # was and the way home ran into a wall for 25 min.
+    cell_shift_min_inliers: int = 15
+    cell_shift_ratio: float = 1.5
     replan_period_s: float = 3.0  # while following a path
     idle_replan_s: float = 1.0  # while holding without one (the map updates ~1 Hz)
     exploration_done_cycles: int = 3  # replans in a row with nothing reachable
@@ -347,6 +355,9 @@ class MainMission:
         self._arena_planned = -math.inf
         self._arena_walls: list = []
         self._arena_off_until = -math.inf
+        self._cell_shift = (0, 0)  # whole cells the corrected pose was moved by (arena grid frame)
+        self._shift_vec = (0.0, 0.0)  # the same in the map frame
+        self._shift_candidate = None
         self._speed_sent: Optional[float] = None
         self._transform = SimilarityTransform2D(
             smoothing=config.transform_smoothing, fit_scale=config.transform_fit_scale,
@@ -712,9 +723,31 @@ class MainMission:
         drift-corrected frame (pose - drift; targets + drift back into the
         SLAM frame for the FCU). None = no such way: the map's way home."""
         c = self.config
-        dx, dy = self._drift
+        f = c.follow
+        scan_ok = (f.scan_repulsion and seen.scan_points is not None and seen.scan_age_s is not None
+                   and seen.scan_age_s <= f.scan_max_age_s)
+        dx, dy = self._drift[0] - self._shift_vec[0], self._drift[1] - self._shift_vec[1]
         pc = (x - dx, y - dy)
         entry = (self._entry.x, self._entry.y)
+        if scan_ok and (not self._arena_mode or now - self._arena_planned >= c.replan_period_s):
+            shift, n_best, n_zero = best_cell_shift(seen.arena, pc, yaw, seen.scan_points)
+            if shift != (0, 0) and n_best >= c.cell_shift_min_inliers and n_best >= c.cell_shift_ratio * max(1, n_zero):
+                if self._shift_candidate == shift:
+                    self._cell_shift = (self._cell_shift[0] + shift[0], self._cell_shift[1] + shift[1])
+                    th = seen.arena.alignment.theta_rad
+                    ca, sa = math.cos(th), math.sin(th)
+                    sc, sr = self._cell_shift
+                    self._shift_vec = (sc * ca - sr * sa, sc * sa + sr * ca)
+                    self._shift_candidate = None
+                    self._arena_planned = -math.inf  # replan from the right cell
+                    self.detail = (f"{self._return_reason} -- the scan fits the arena grid {shift} cell(s) over: "
+                                   f"pose moved, home through the grid")
+                    dx, dy = self._drift[0] - self._shift_vec[0], self._drift[1] - self._shift_vec[1]
+                    pc = (x - dx, y - dy)
+                else:
+                    self._shift_candidate = shift
+            else:
+                self._shift_candidate = None
         if math.hypot(pc[0] - entry[0], pc[1] - entry[1]) <= c.entry_tolerance_m:
             return self._land(now, f"back at the entry ({self._return_reason}) -- landing", COMPLETE)
         if not self._arena_mode or now - self._arena_planned >= c.replan_period_s:
@@ -732,11 +765,7 @@ class MainMission:
             self._arena_planned = now
             self._arena_walls = wall_segments(seen.arena)
             self._follower.set_path(path, now, pauses=False)
-        f = c.follow
-        walls = []
-        if (f.scan_repulsion and seen.scan_points is not None and seen.scan_age_s is not None
-                and seen.scan_age_s <= f.scan_max_age_s):
-            walls = self._near_walls(seen, pc[0], pc[1], yaw, None)
+        walls = self._near_walls(seen, pc[0], pc[1], yaw, None) if scan_ok else []
         cmd = self._follower.step(now, pc, yaw, walls, clearance_fn(self._arena_walls, pc))
         if cmd.stuck:
             self._arena_mode = False
@@ -1179,7 +1208,8 @@ class MainMission:
     def _home(self) -> Tuple[float, float]:
         """The entry in the SLAM frame NOW: where the SLAM pose will be when
         the drone is really back at the entry (recorded entry + drift)."""
-        return self._entry.x + self._drift[0], self._entry.y + self._drift[1]
+        return (self._entry.x + self._drift[0] - self._shift_vec[0],
+                self._entry.y + self._drift[1] - self._shift_vec[1])
 
     def _slam_ok(self, seen: Perception) -> bool:
         return seen.slam_pose is not None and seen.slam_age_s is not None and seen.slam_age_s <= self.config.slam_stale_s

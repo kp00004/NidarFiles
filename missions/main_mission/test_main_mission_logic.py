@@ -660,3 +660,30 @@ class TestArenaReturn:
         m.tick(t + 0.5, flying(pos=(0.0, 3.0, 1.0)), self._seen((0.0, 3.0, 0.0), (0.0, 0.0), arena))
         assert m.state == RETURNING
         assert "arena grid" not in m.detail
+
+    def test_scan_moves_the_pose_to_the_cell_it_fits(self):
+        """Drift estimate a whole cell off (run 20261129_070906): the live scan
+        fits the neighbouring cell's walls -> the pose moves there."""
+        from nidar_autonomy.arena_grid import OPEN, WALL, Alignment, ArenaGrid
+        al = Alignment(0.0, 0.5, 0.5, 1000)
+        W, O = WALL, OPEN
+        # column 0: open to the west (a hall), column 1: a corridor
+        v = [[O, W, W], [O, W, W], [O, W, W], [O, O, W]]
+        h = [[O, W], [O, W], [O, O], [O, O], [W, W]]
+        arena = ArenaGrid(al, -1, -1, 0, 0, 2, 4, v, h)
+        # really in cell (1, 1) (map (1, 1)); the scan sees its W, E, S walls
+        scan = [(-0.5, -0.45 + 0.1 * k) for k in range(10)]
+        scan += [(0.5, -1.45 + 0.1 * k) for k in range(40)]
+        scan += [(-0.45 + 0.1 * k, -0.5) for k in range(10)]
+        m = airborne()
+        t = 3.0 + CFG.explore_budget_s + 1
+
+        def seen_(t_):
+            return Perception(ROOM, 0.5, (1.0, 1.0, 0.0), 0.1, tuple(scan), 0.1, (1.0, 0.0), arena)
+
+        m.tick(t, flying(pos=(1.0, 1.0, 1.0)), seen_(t))
+        m.tick(t + 0.5, flying(pos=(1.0, 1.0, 1.0)), seen_(t + 0.5))
+        assert m._cell_shift == (0, 0)  # once is not enough
+        m.tick(t + 4.0, flying(pos=(1.0, 1.0, 1.0)), seen_(t + 4.0))
+        assert m._cell_shift == (1, 0)
+        assert "cell(s) over" in m.detail or "arena grid" in m.detail

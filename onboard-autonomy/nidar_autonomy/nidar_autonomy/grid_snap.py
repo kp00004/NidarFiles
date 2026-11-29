@@ -20,7 +20,8 @@ lines by that drift. GridSnap measures it every scan:
    correction stays where it was (zero if it never fitted).
 4. Filter: the drift estimate moves towards each accepted measurement by at
    most MAX_STEP_M per scan, a measurement far from it (> JUMP_M) must repeat
-   JUMP_CONFIRM times first, and it never exceeds MAX_DRIFT_M. No jumps.
+   JUMP_CONFIRM times first, and it never exceeds MAX_DRIFT_M (1.5 m per
+   axis: tracked past half a cell). No jumps.
 
 drift = (dx, dy) in the map frame: where the SLAM frame puts things minus
 where they really are (on the grid). corrected(x, y) = (x - dx, y - dy) is
@@ -52,7 +53,12 @@ class SnapConfig:
     # apart are what says this IS a 1 m grid
     wall_half_thickness_m: float = 0.04  # the LiDAR sees the face; grid lines run through the centre
     max_yaw_deg: float = 3.0
-    max_drift_m: float = 0.45
+    # Not 0.45: the estimate follows the drift past half a cell by tracking it
+    # continuously (each measurement is taken nearest the current estimate);
+    # Gazebo annex5 run 20261129_070906 slipped 1.15 m on the way home and the
+    # 0.45 clamp turned that into a whole-cell error. A sudden slip of more
+    # than half a cell still aliases: arena_grid.best_cell_shift checks the cell.
+    max_drift_m: float = 1.5
     max_step_m: float = 0.02  # per accepted scan (10 Hz: 0.2 m/s)
     gain: float = 0.3
     jump_m: float = 0.2

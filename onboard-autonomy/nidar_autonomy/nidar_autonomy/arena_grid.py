@@ -745,3 +745,64 @@ def clearance_fn(segments: Sequence[Tuple[float, float, float, float]], near: Tu
         return max(0.0, best - half_thickness)
 
     return clear
+
+
+def best_cell_shift(grid: ArenaGrid, pose: Tuple[float, float], yaw: float,
+                    scan: Sequence[Tuple[float, float]], max_shift: int = 1, tol_m: float = 0.12,
+                    half_thickness: float = 0.04) -> Tuple[Tuple[int, int], int, int]:
+    """Which whole-cell shift of `pose` (map frame, drift-corrected) makes the
+    live scan fit the grid's WALL edges best. Grid snapping only knows the
+    drift modulo 1 m; when SLAM slips more than that (Gazebo annex5 run
+    20261129_070906: 1.15 m on the way home) the corrected pose sits one cell
+    off and the way through the grid runs into walls. scan: returns in the
+    LiDAR frame (x forward), yaw: the LiDAR's map-frame heading. Returns
+    ((dcol, drow), inliers of that shift, inliers of (0, 0)); a return is an
+    inlier within tol_m of a WALL edge's face."""
+    al = grid.alignment
+    c, s = math.cos(yaw), math.sin(yaw)
+    rel = [(px * c - py * s, px * s + py * c) for px, py in scan]
+    walls = []
+
+    def corner(col, row):
+        return al.to_map(al.offset_u + grid.entry_u + col, al.offset_v + grid.entry_v + row)
+
+    for r in range(grid.rows):
+        for k in range(grid.cols + 1):
+            if grid.v_edges[r][k] == WALL:
+                col, row = grid.col0 + k, grid.row0 + r
+                walls.append(corner(col, row) + corner(col, row + 1))
+    for k in range(grid.rows + 1):
+        for cc in range(grid.cols):
+            if grid.h_edges[k][cc] == WALL:
+                col, row = grid.col0 + cc, grid.row0 + k
+                walls.append(corner(col, row) + corner(col + 1, row))
+    ca, sa = math.cos(al.theta_rad), math.sin(al.theta_rad)
+    reach2 = 16.0
+
+    def inliers(px, py):
+        near = [w for w in walls if min((w[0] - px) ** 2 + (w[1] - py) ** 2, (w[2] - px) ** 2 + (w[3] - py) ** 2) < reach2]
+        n = 0
+        for dx, dy in rel:
+            qx, qy = px + dx, py + dy
+            for x0, y0, x1, y1 in near:
+                ex, ey = x1 - x0, y1 - y0
+                t = max(0.0, min(1.0, ((qx - x0) * ex + (qy - y0) * ey) / (ex * ex + ey * ey)))
+                if math.hypot(qx - x0 - t * ex, qy - y0 - t * ey) - half_thickness <= tol_m:
+                    n += 1
+                    break
+        return n
+
+    best = ((0, 0), inliers(*pose))
+    zero = best[1]
+    for dc in range(-max_shift, max_shift + 1):
+        for dr in range(-max_shift, max_shift + 1):
+            if (dc, dr) == (0, 0):
+                continue
+            px, py = pose[0] + dc * ca - dr * sa, pose[1] + dc * sa + dr * ca
+            col, row = grid.cell_of(px, py)
+            if grid.cell_walls(col, row) is None:
+                continue
+            n = inliers(px, py)
+            if n > best[1]:
+                best = ((dc, dr), n)
+    return best[0], best[1], zero
