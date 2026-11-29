@@ -63,7 +63,19 @@ stop_all() {
 trap 'say "interrupted"; stop_all; exit 130' INT TERM
 
 # -- 1/2. the sim ---------------------------------------------------------------------
-say "world=$WORLD  explore=${NIDAR_EXPLORE:-frontier}  commit=$(git -C "$NIDAR_DIR" rev-parse --short HEAD 2>/dev/null)  run dir=$RUN_DIR"
+# The commit under test. A git worktree made on Windows has a .git FILE that
+# points at "D:/NidarFiles/.git/worktrees/...", which WSL's git can't follow:
+# map the drive letter to /mnt/<d> and ask that git dir directly.
+commit_id() {
+  local id gd
+  id=$(git -C "$NIDAR_DIR" rev-parse --short HEAD 2>/dev/null) && { echo "$id"; return; }
+  [ -f "$NIDAR_DIR/.git" ] || return
+  gd=$(sed -n 's/^gitdir: //p' "$NIDAR_DIR/.git" | tr -d '\r')
+  case "$gd" in [A-Za-z]:/*) gd="/mnt/$(echo "${gd:0:1}" | tr 'A-Z' 'a-z')${gd:2}" ;; esac
+  id=$(git --git-dir="$gd" rev-parse --short HEAD 2>/dev/null) \
+    && echo "$id ($(git --git-dir="$gd" rev-parse --abbrev-ref HEAD 2>/dev/null))"
+}
+say "world=$WORLD  explore=${NIDAR_EXPLORE:-frontier}  commit=$(commit_id)  run dir=$RUN_DIR"
 before=$(ls -d "$NIDAR_DIR"/logs/sim_* 2>/dev/null | sort | tail -1)
 setsid "$NIDAR_DIR/scripts/sim/start_sim.sh" --world "$WORLD" >"$RUN_DIR/start_sim.out" 2>&1 &
 SIM_PID=$!

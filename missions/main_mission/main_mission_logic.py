@@ -53,6 +53,7 @@ from explore_logic import (
     detect_entry_corner,
     path_length,
     plan_path,
+    lead_keepout,
     scan_slide,
     trail_path,
 )
@@ -892,7 +893,33 @@ class MainMission:
             return target
         cy, sy = math.cos(yaw), math.sin(yaw)
         pts = [(x + px * cy - py * sy, y + px * sy + py * cy) for px, py in seen.scan_points]
-        return scan_slide((x, y), target, pts, f.scan_stop_m)
+        target = scan_slide((x, y), target, pts, f.scan_stop_m)
+        v = self._velocity_map()
+        if v is None or f.scan_lead_s <= 0:
+            return target
+        ahead = (x + v[0] * f.scan_lead_s, y + v[1] * f.scan_lead_s)
+        return lead_keepout(ahead, target, pts, f.scan_stop_m, f.scan_lead_push_max_m)
+
+    def _velocity_map(self) -> Optional[Tuple[float, float]]:
+        """The drone's horizontal velocity in the map frame, from the FCU
+        positions of the last ~0.5 s (None without them / the transform)."""
+        hist = self._local_history
+        tr = self._transform
+        if len(hist) < 2 or not tr.initialized:
+            return None
+        t1, x1, y1, _ = hist[-1]
+        old = None
+        for t0, x0, y0, _ in reversed(hist):
+            old = (t0, x0, y0)
+            if t1 - t0 >= 0.4:
+                break
+        if old is None or t1 - old[0] < 0.1:
+            return None
+        dt = t1 - old[0]
+        vx, vy = (x1 - old[1]) / dt, (y1 - old[2]) / dt  # local frame
+        c, s_ = math.cos(tr.yaw), math.sin(tr.yaw)
+        k = 1.0 / tr.scale if tr.scale else 1.0
+        return ((c * vx + s_ * vy) * k, (-s_ * vx + c * vy) * k)
 
     def _speed_actions(self) -> List[Action]:
         """Slow until the map->local scale is learnt, then cruise (sent only

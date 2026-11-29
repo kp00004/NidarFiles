@@ -539,3 +539,31 @@ class TestSecondChance:
         for _ in range(4):
             ex.choose(grid, (0.4, 0.6), EntryPose(0.4, 0.6, 0.0))
         assert not ex.blacklist
+
+
+class TestLeadKeepout:
+    """Momentum: where the drone will be in scan_lead_s must keep scan_stop_m
+    from the returns too (annex5 run 20261129_024816, t=593: 0.29 m)."""
+
+    def test_no_push_when_the_predicted_spot_is_clear(self):
+        from explore_logic import lead_keepout
+        pts = [(0.0, -0.46), (0.0, 0.46)]  # a 1 m corridor's walls beside the drone
+        assert lead_keepout((0.2, 0.0), (0.6, 0.0), pts, 0.40, 0.3) == (0.6, 0.0)
+
+    def test_pushes_the_setpoint_away_from_where_momentum_goes(self):
+        from explore_logic import lead_keepout, scan_slide
+        # drone at (0, 0) moving south at 0.4 m/s; the setpoint turns west past
+        # a wall end at (-0.3, -0.45). The straight step keeps the keep-out ...
+        tip = [(-0.3, -0.45)]
+        target = scan_slide((0.0, 0.0), (-0.54, 0.0), tip, 0.40)
+        assert target == pytest.approx((-0.54, 0.0))
+        # ... but 0.5 s of south-westward motion lands 0.28 m from the tip: push north-east
+        ahead = (-0.1, -0.25)
+        out = lead_keepout(ahead, target, tip, 0.40, 0.3)
+        assert out[1] > 0.05 and out[0] > target[0]
+        assert math.hypot(out[0] - target[0], out[1] - target[1]) <= 0.3 + 1e-9
+
+    def test_push_is_capped(self):
+        from explore_logic import lead_keepout
+        out = lead_keepout((0.0, 0.0), (1.0, 0.0), [(0.05, 0.0), (0.0, 0.05)], 0.40, 0.3)
+        assert math.hypot(out[0] - 1.0, out[1]) == pytest.approx(0.3)

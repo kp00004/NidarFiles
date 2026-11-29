@@ -222,6 +222,15 @@ class FollowConfig:
     # speed fell from 0.37 to 0.21 m/s (annex5 runs 160131 vs 165033); 0.40
     # still keeps the 0.34 m prop radius plus 6 cm.
     scan_stop_m: float = 0.40
+    # Momentum: the drone keeps moving for a moment after its setpoint turns
+    # (it comes into a corner at ~0.4 m/s). Where it will be scan_lead_s from
+    # now (current velocity) may not be closer than scan_stop_m to a return
+    # either: the setpoint is pushed away from it by the shortfall (at most
+    # scan_lead_push_max_m). Gazebo annex5 run 20261129_024816 t=593: flying
+    # south, the step turned west past a wall end; the straight step kept
+    # 0.43 m but the southward momentum carried the props to 0.29 m.
+    scan_lead_s: float = 0.5
+    scan_lead_push_max_m: float = 0.3
     # Line of sight: the drone flies STRAIGHT at its setpoint, so the setpoint
     # must be reachable in a straight line that keeps this clearance (wall-cell
     # centre distance, like ExploreConfig.hard_clearance_m). Otherwise the
@@ -1180,6 +1189,27 @@ def scan_sector_points(ranges: Sequence[float], angle_min: float, angle_incremen
         if s not in best or r < best[s][0]:
             best[s] = (r, a)
     return [(r * math.cos(a), r * math.sin(a)) for r, a in best.values()]
+
+
+def lead_keepout(predicted: Point, target: Point, points: Sequence[Point], keepout_m: float,
+                 push_max_m: float) -> Point:
+    """`target` pushed away from every point closer than keepout_m to
+    `predicted` (where the drone's momentum takes it), by the shortfall
+    (summed, then capped at push_max_m): a setpoint behind the drone's
+    motion brakes it before it carries into the wall."""
+    px = py = 0.0
+    for qx, qy in points:
+        dx, dy = predicted[0] - qx, predicted[1] - qy
+        d = math.hypot(dx, dy)
+        if 1e-6 < d < keepout_m:
+            px += dx / d * (keepout_m - d)
+            py += dy / d * (keepout_m - d)
+    n = math.hypot(px, py)
+    if n < 1e-9:
+        return target
+    if n > push_max_m:
+        px, py = px * push_max_m / n, py * push_max_m / n
+    return (target[0] + px, target[1] + py)
 
 
 def scan_slide(pose: Point, target: Point, points: Sequence[Point], keepout_m: float, passes: int = 2) -> Point:
