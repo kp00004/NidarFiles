@@ -11,8 +11,8 @@ annex5 walls, and of those the grid ever showed), walls lost (WALL earlier,
 not at the end), false walls (WALL where the maze has none).
 
 Variants: raw (the map alone, +-0.15 m band), shifted (+ a wall line up to
-SHIFTED_BAND_M off the grid line), sticky (+ EdgeMemory), sticky+shifted
-(what the radio node runs). For fly-through the drone's TRUE track (RUN/
+SHIFTED_BAND_M off the grid line, off on the drone), sticky (+ EdgeMemory:
+what the radio node and the mission run), sticky+shifted. For fly-through the drone's TRUE track (RUN/
 run.csv, Gazebo) is turned into the map frame through the final grid; the
 real drone feeds its SLAM pose.
 
@@ -97,8 +97,7 @@ def replay(maps, variant, track=None):
     """Grids after each snapshot. track(stamp_from, stamp_to, alignment, grid)
     -> map-frame poses flown in between (sticky variants)."""
     saved = ag.SHIFTED_WALL_MIN
-    if "shifted" not in variant:
-        ag.SHIFTED_WALL_MIN = 10 ** 6
+    ag.SHIFTED_WALL_MIN = 6 if "shifted" in variant else ag.EDGE_SAMPLES + 1
     try:
         mem = ag.EdgeMemory() if variant.startswith("sticky") else None
         al, grids, prev_t, prev_grid = None, [], None, None
@@ -166,7 +165,7 @@ def score(grids, walls, arena, k, x0, y0):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("runs", nargs="+")
-    p.add_argument("--png", help="before/after picture of the runs (raw vs sticky+shifted)")
+    p.add_argument("--png", help="before/after picture of the runs (raw vs sticky, what the drone runs)")
     p.add_argument("--json", help="write the numbers here")
     args = p.parse_args(argv)
     walls, arena = truth_edges()
@@ -202,7 +201,7 @@ def draw(out, finals, results, walls):
     names = list(results)
     fig, axes = plt.subplots(len(names), 2, figsize=(10, 5 * len(names)), dpi=100, squeeze=False)
     for i, name in enumerate(names):
-        for j, var in enumerate(("raw", "sticky+shifted")):
+        for j, var in enumerate(("raw", "sticky")):
             ax = axes[i][j]
             final = finals[(name, var)]
             for (o, a, b) in walls:

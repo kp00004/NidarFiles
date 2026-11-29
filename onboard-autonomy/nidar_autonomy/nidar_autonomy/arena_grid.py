@@ -62,8 +62,13 @@ OPEN_MAX_WALL_FRACTION = 0.2
 # its first position (and fades the first one). A straight run of wall
 # pixels parallel to the edge within SHIFTED_BAND_M of the line still counts
 # as that edge's wall (grid lines are 1 m apart, so it can't be a neighbour's).
+# OFF by default (SHIFTED_WALL_MIN > EDGE_SAMPLES): over 7 annex5 runs it added
+# 9 true walls (1476 -> 1485 of 1617) but 7 false ones where the drift reached
+# ~0.5 m (a wall half-way between two lines); the sticky memory keeps the
+# first, on-line reading anyway. sim/tools/eval_arena_walls.py's "shifted"
+# variants turn it on (6).
 SHIFTED_BAND_M = 0.4
-SHIFTED_WALL_MIN = 6  # samples (of EDGE_SAMPLES) on one line parallel to the edge
+SHIFTED_WALL_MIN = EDGE_SAMPLES + 1  # samples on one line parallel to the edge (6 when on)
 MAX_CELLS = 20  # per axis; the arena is at most 15 x 15
 NEAR_WINDOW_DEG = 2.0  # rotation search around the previous alignment
 LOCK_MIN_POINTS = 300  # ...used only if that one saw at least this much wall
@@ -264,7 +269,7 @@ def _edge_counts(
             if all_free:
                 clear += 1
     line = 0
-    if wall < WALL_MIN_FRACTION * EDGE_SAMPLES:
+    if wall < WALL_MIN_FRACTION * EDGE_SAMPLES and SHIFTED_WALL_MIN <= EDGE_SAMPLES:
         nwide = max(nband, int(round(SHIFTED_BAND_M / res)))
         rows = [0] * (2 * nwide + 1)  # per offset row: bit i = sample i hit a wall pixel
         for i, t in enumerate(ts):
@@ -512,7 +517,7 @@ class EdgeMemory:
             # path, whatever a drifted wall nearby makes the map say
             return OPEN
         raw = _classify(wall, free, line)
-        if max(wall, line) >= self.min_samples:
+        if max(wall, line if SHIFTED_WALL_MIN <= EDGE_SAMPLES else 0) >= self.min_samples:
             self.strong[key] = self.strong.get(key, 0) + 1
             self.open_streak.pop(key, None)
         if not self.is_sticky(key) or raw == WALL:

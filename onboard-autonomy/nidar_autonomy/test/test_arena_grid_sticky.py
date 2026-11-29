@@ -139,9 +139,12 @@ def test_grid_line_offset_wrap_keeps_the_wall():
     assert mem.edge(("v", 3, 0), (0, 10, 10, 0)) == WALL
 
 
-def test_wall_redrawn_off_the_line_still_counts():
+def test_wall_redrawn_off_the_line_counts_when_the_shifted_read_is_on(monkeypatch):
     """A wall drawn 0.3 m off its grid line (revisit after drift) is that
-    edge's wall, not open."""
+    edge's wall, not open -- with the shifted read on (off by default)."""
+    import nidar_autonomy.arena_grid as agm
+
+    monkeypatch.setattr(agm, "SHIFTED_WALL_MIN", 6)
     walls = maze_walls()
     al = estimate_alignment(render(walls, 0.0))
     shifted = render(walls - {FADED}, 0.0)
