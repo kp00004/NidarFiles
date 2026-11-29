@@ -56,6 +56,7 @@ from explore_logic import (
     scan_slide,
     trail_path,
 )
+from nidar_autonomy.arena_grid import ArenaGrid, clearance_fn, route, wall_segments
 from nidar_autonomy.geometry import wrap
 from nidar_autonomy.vehicle_snapshot import VehicleSnapshot
 
@@ -136,6 +137,12 @@ class MainConfig:
     # drifted SLAM frame puts it (run 20261129_003547 landed 0.59 m off).
     # Bounded here as well as in grid_snap; 0 = off.
     max_drift_correction_m: float = 0.65  # grid_snap: <= 0.45 per arena axis
+    # The way home through the 1 m arena grid when it has an OPEN way: cell
+    # centre to cell centre, followed with the drift-corrected pose (the map's
+    # own walls near the entry are drawn twice by then -- run 20261129_013150
+    # sat 250 s 'blocked' 1.5 m from the entry with 0.6 m of SLAM drift).
+    arena_return: bool = True
+    arena_return_retry_s: float = 60.0  # after it got stuck: the map's way home this long
     replan_period_s: float = 3.0  # while following a path
     idle_replan_s: float = 1.0  # while holding without one (the map updates ~1 Hz)
     exploration_done_cycles: int = 3  # replans in a row with nothing reachable
@@ -297,6 +304,9 @@ class Perception:
     # (dx, dy) map frame, where the SLAM frame puts a point minus where it
     # really is. None = no grid snapping (treated as zero).
     drift: Optional[Tuple[float, float]] = None
+    # The sticky 1 m arena grid (arena_grid.build_grid + EdgeMemory) in the
+    # map frame's drift-free part (the frame its alignment was fitted in).
+    arena: Optional[ArenaGrid] = None
 
 
 @dataclass(frozen=True)
@@ -332,6 +342,10 @@ class MainMission:
         self._est_return_at = -math.inf
         self._entry: Optional[EntryPose] = None
         self._drift: Tuple[float, float] = (0.0, 0.0)  # grid-snap drift (Perception.drift), bounded
+        self._arena_mode = False  # returning along the arena grid now
+        self._arena_planned = -math.inf
+        self._arena_walls: list = []
+        self._arena_off_until = -math.inf
         self._speed_sent: Optional[float] = None
         self._transform = SimilarityTransform2D(
             smoothing=config.transform_smoothing, fit_scale=config.transform_fit_scale,
@@ -604,6 +618,11 @@ class MainMission:
             if reason:
                 return self._begin_return(now, reason)
 
+        if self.state == RETURNING and c.arena_return and seen.arena is not None and now >= self._arena_off_until:
+            actions = self._tick_arena_return(now, snap, seen, x, y, yaw)
+            if actions is not None:
+                return actions
+
         grid = self._planning_grid(seen.map_grid)
         due = c.replan_period_s if self._follower.path else c.idle_replan_s
         if now - self._last_plan >= due:
@@ -685,6 +704,53 @@ class MainMission:
         return self._speed_actions() + [self._goto_map(target, cmd.yaw)]
 
     # -- internals: the way home ----------------------------------------------------
+
+    def _tick_arena_return(self, now: float, snap: VehicleSnapshot, seen: Perception,
+                           x: float, y: float, yaw: float) -> Optional[List[Action]]:
+        """The way home through the arena grid's OPEN edges, flown in the
+        drift-corrected frame (pose - drift; targets + drift back into the
+        SLAM frame for the FCU). None = no such way: the map's way home."""
+        c = self.config
+        dx, dy = self._drift
+        pc = (x - dx, y - dy)
+        entry = (self._entry.x, self._entry.y)
+        if math.hypot(pc[0] - entry[0], pc[1] - entry[1]) <= c.entry_tolerance_m:
+            return self._land(now, f"back at the entry ({self._return_reason}) -- landing", COMPLETE)
+        if not self._arena_mode or now - self._arena_planned >= c.replan_period_s:
+            path = route(seen.arena, pc, entry)
+            if path is None:
+                if self._arena_mode:
+                    self._arena_mode = False
+                    self._follower.clear()
+                    self._last_plan = -math.inf
+                return None
+            if not self._arena_mode:
+                self._follower.clear()
+                self.detail = f"{self._return_reason} -- home through the 1 m arena grid (drift-corrected)"
+            self._arena_mode = True
+            self._arena_planned = now
+            self._arena_walls = wall_segments(seen.arena)
+            self._follower.set_path(path, now, pauses=False)
+        f = c.follow
+        walls = []
+        if (f.scan_repulsion and seen.scan_points is not None and seen.scan_age_s is not None
+                and seen.scan_age_s <= f.scan_max_age_s):
+            walls = self._near_walls(seen, pc[0], pc[1], yaw, None)
+        cmd = self._follower.step(now, pc, yaw, walls, clearance_fn(self._arena_walls, pc))
+        if cmd.stuck:
+            self._arena_mode = False
+            self._arena_off_until = now + c.arena_return_retry_s
+            self._follower.clear()
+            self._last_plan = -math.inf
+            self.detail = "home through the arena grid is stuck -- the map's way home for a while"
+            return self._hold_here(snap)
+        if cmd.reached:
+            self._follower.clear()
+            self._arena_planned = -math.inf
+            return self._hold_here(snap)
+        self._hold = None
+        tx, ty = self._scan_stop(seen, pc[0], pc[1], yaw, cmd.target)
+        return self._speed_actions() + [self._goto_map((tx + dx, ty + dy), cmd.yaw)]
 
     def _return_path(self, grid: PlanningGrid, map_grid: dict, pose: Tuple[float, float]):
         """Path to the entry. While rerouting: round the blocked spots and/or
@@ -847,6 +913,7 @@ class MainMission:
         self._return_overtime = False
         self._return_cycles = 0
         self._return_reason = reason
+        self._arena_mode = False
         self._follower.clear()
         self._last_plan = -math.inf
         self._explorer.goal = None

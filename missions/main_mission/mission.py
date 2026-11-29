@@ -47,7 +47,7 @@ from tf2_ros import Buffer, TransformException, TransformListener  # noqa: E402
 
 from explore_logic import ExploreConfig, FollowConfig, scan_sector_points  # noqa: E402
 from main_mission_logic import MainConfig, MainMission, Perception  # noqa: E402
-from nidar_autonomy.arena_grid import OccupancyMap, estimate_alignment  # noqa: E402
+from nidar_autonomy.arena_grid import EdgeMemory, OccupancyMap, build_grid, estimate_alignment  # noqa: E402
 from nidar_autonomy.ardupilot_vehicle import ArduCopterVehicle  # noqa: E402
 from nidar_autonomy.grid_snap import GridSnap, scan_points  # noqa: E402
 from nidar_autonomy.flight_command import FlightCommandClient  # noqa: E402
@@ -148,7 +148,7 @@ MAP_FRAME = "map"
 # live scan against the arena's 1 m grid; the way home flies to the real
 # entry. NIDAR_GRID_SNAP=0 turns it off.
 GRID_SNAP = os.environ.get("NIDAR_GRID_SNAP", "1") != "0"
-GRID_SNAP_ALIGN_PERIOD_S = 3.0  # arena alignment refit from /map (worker thread)
+GRID_SNAP_ALIGN_PERIOD_S = 3.0  # arena alignment + sticky arena grid refit from /map (worker thread)
 GRID_SNAP_SCAN_PERIOD_S = 0.2  # scans used at most this often
 
 _CONFLICTING_NODES = ("mission_state_node",)
@@ -192,6 +192,9 @@ class MainMissionNode(Node):
         self._scan = None  # (closest return per sector in the LiDAR frame, monotonic receive time)
         self._grid_snap = GridSnap()
         self._snap_alignment = None
+        self._edge_memory = EdgeMemory()  # sticky walls of the mission's own arena grid
+        self._arena = None  # the latest sticky arena grid (the way home through it)
+        self._track_at = -1e9
         self._snap_scan_at = -1e9
         self._stop = threading.Event()
         if GRID_SNAP:
@@ -261,6 +264,7 @@ class MainMissionNode(Node):
                 al = estimate_alignment(m, near=self._snap_alignment)
                 if al is not None:
                     self._snap_alignment = al
+                    self._arena = build_grid(m, al, memory=self._edge_memory)
             except Exception as exc:  # noqa: BLE001 -- never take the mission down
                 self.get_logger().error(f"[{_now()}] grid snap alignment failed: {exc!r}")
 
@@ -288,7 +292,10 @@ class MainMissionNode(Node):
         drift = None
         if GRID_SNAP and self._grid_snap.accepted > 0:
             drift = self._grid_snap.drift
-        return Perception(grid, map_age, pose, age, scan, scan_age, drift)
+        if GRID_SNAP and pose is not None and time.monotonic() - self._track_at >= 0.2:
+            self._track_at = time.monotonic()  # the drone's track for the sticky walls' fly-through
+            self._edge_memory.add_pose(*self._grid_snap.corrected(pose[0], pose[1]))
+        return Perception(grid, map_age, pose, age, scan, scan_age, drift, self._arena if GRID_SNAP else None)
 
     def _on_select(self, msg: String) -> None:
         try:

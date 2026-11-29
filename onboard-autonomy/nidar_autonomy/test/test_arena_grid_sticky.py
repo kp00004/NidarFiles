@@ -156,3 +156,34 @@ def test_wall_redrawn_off_the_line_still_counts():
     g = build_grid(m, al)
     assert west(g, 3, 3) == WALL
     assert west(g, 4, 3) == OPEN  # 0.7 m from the next line: not its wall
+
+
+# -- the way through the grid (the mission's drift-free way home) ---------------
+
+from nidar_autonomy.arena_grid import clearance_fn, route, wall_segments  # noqa: E402
+
+
+def test_route_follows_open_edges_to_the_entry(maps):
+    full, _ = maps
+    gs, _ = grids([full], None)
+    g = gs[0]
+    start = to_map(4.5, 3.5, 5.0)  # inside the 2 x 2 room
+    goal = to_map(0.4, 0.6, 5.0)  # the take-off point, cell (0, 0)
+    path = route(g, start, goal)
+    assert path is not None and path[0] == start and path[-1] == goal
+    # every leg crosses only OPEN edges: never closer than ~0.4 m to a non-open edge face
+    clear = clearance_fn(wall_segments(g), start, radius=20.0)
+    for a, b in zip(path[1:-1], path[2:-1]):
+        assert clear(a, b) >= 0.4
+    # the corners are cell centres
+    for p in path[1:-1]:
+        col, row = g.cell_of(*p)
+        cx, cy = to_map(col + 0.5, row + 0.5, 5.0)
+        assert math.hypot(p[0] - cx, p[1] - cy) < 0.05
+
+
+def test_route_none_when_walled_off(maps):
+    full, _ = maps
+    gs, _ = grids([full], None)
+    g = gs[0]
+    assert route(g, to_map(0.5, 0.5, 5.0), to_map(40.0, 40.0, 5.0)) is None

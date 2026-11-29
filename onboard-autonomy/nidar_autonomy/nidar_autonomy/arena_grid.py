@@ -629,3 +629,111 @@ class ArenaGridSender:
         i = self._next % len(parts)
         self._next = i + 1
         return parts[i]
+
+
+# -- the way through the arena grid ----------------------------------------------------
+
+_STEPS = ((0, 1, 0), (1, 0, 1), (0, -1, 2), (-1, 0, 3))  # (dcol, drow, index in cell_walls: N E S W)
+
+
+def cell_center(grid: ArenaGrid, col: int, row: int) -> Tuple[float, float]:
+    al = grid.alignment
+    return al.to_map(al.offset_u + grid.entry_u + col + 0.5, al.offset_v + grid.entry_v + row + 0.5)
+
+
+def route(grid: ArenaGrid, start: Tuple[float, float], goal: Tuple[float, float]) -> Optional[List[Tuple[float, float]]]:
+    """Shortest way from start to goal (map-frame points, on the grid's own
+    frame -- i.e. drift-corrected) through OPEN edges only, cell centre to
+    cell centre: [start, corner centres..., goal]. None if either is outside
+    the grid or no OPEN way joins them. Every step goes through the middle
+    of a 1 m opening, the safest line in a maze of 1 m corridors."""
+    s = grid.cell_of(*start)
+    g = grid.cell_of(*goal)
+    if grid.cell_walls(*s) is None or grid.cell_walls(*g) is None:
+        return None
+    prev = {s: None}
+    queue = [s]
+    for cell in queue:
+        if cell == g:
+            break
+        walls = grid.cell_walls(*cell)
+        for dc, dr, k in _STEPS:
+            nxt = (cell[0] + dc, cell[1] + dr)
+            if walls[k] == OPEN and nxt not in prev and grid.cell_walls(*nxt) is not None:
+                prev[nxt] = cell
+                queue.append(nxt)
+    if g not in prev:
+        return None
+    cells = []
+    c = g
+    while c is not None:
+        cells.append(c)
+        c = prev[c]
+    cells.reverse()
+    pts = [start]
+    for i in range(1, len(cells) - 1):  # turns only (straight runs need no point)
+        a, b, n = cells[i - 1], cells[i], cells[i + 1]
+        if (b[0] - a[0], b[1] - a[1]) != (n[0] - b[0], n[1] - b[1]):
+            pts.append(cell_center(grid, *b))
+    if len(cells) > 1:
+        pts.append(cell_center(grid, *cells[-1]))
+    pts.append(goal)
+    return pts
+
+
+def wall_segments(grid: ArenaGrid) -> List[Tuple[float, float, float, float]]:
+    """Every edge that is not OPEN (WALL or UNKNOWN), as a map-frame segment:
+    what a path through the grid must keep clear of."""
+    al = grid.alignment
+    out = []
+
+    def corner(col, row):
+        return al.to_map(al.offset_u + grid.entry_u + col, al.offset_v + grid.entry_v + row)
+
+    for r in range(grid.rows):
+        for k in range(grid.cols + 1):
+            if grid.v_edges[r][k] != OPEN:
+                col, row = grid.col0 + k, grid.row0 + r
+                out.append(corner(col, row) + corner(col, row + 1))
+    for k in range(grid.rows + 1):
+        for c in range(grid.cols):
+            if grid.h_edges[k][c] != OPEN:
+                col, row = grid.col0 + c, grid.row0 + k
+                out.append(corner(col, row) + corner(col + 1, row))
+    return out
+
+
+def _seg_dist(p, q, a, b) -> float:
+    """Distance between segments pq and ab."""
+    def pt_seg(x, y, a0, a1, b0, b1):
+        dx, dy = b0 - a0, b1 - a1
+        n = dx * dx + dy * dy
+        t = 0.0 if n == 0 else max(0.0, min(1.0, ((x - a0) * dx + (y - a1) * dy) / n))
+        return math.hypot(x - a0 - t * dx, y - a1 - t * dy)
+
+    def cross(o, a1, b1):
+        return (a1[0] - o[0]) * (b1[1] - o[1]) - (a1[1] - o[1]) * (b1[0] - o[0])
+
+    d1, d2 = cross(p, q, a), cross(p, q, b)
+    d3, d4 = cross(a, b, p), cross(a, b, q)
+    if ((d1 > 0) != (d2 > 0)) and ((d3 > 0) != (d4 > 0)):
+        return 0.0
+    return min(pt_seg(p[0], p[1], a[0], a[1], b[0], b[1]), pt_seg(q[0], q[1], a[0], a[1], b[0], b[1]),
+               pt_seg(a[0], a[1], p[0], p[1], q[0], q[1]), pt_seg(b[0], b[1], p[0], p[1], q[0], q[1]))
+
+
+def clearance_fn(segments: Sequence[Tuple[float, float, float, float]], near: Tuple[float, float],
+                 radius: float = 3.0, half_thickness: float = 0.04):
+    """clear(a, b): the smallest distance from the straight line a -> b to a
+    wall face (segments within `radius` of `near` only)."""
+    r2 = (radius + 1.0) ** 2
+    local = [((x0, y0), (x1, y1)) for x0, y0, x1, y1 in segments
+             if min((x0 - near[0]) ** 2 + (y0 - near[1]) ** 2, (x1 - near[0]) ** 2 + (y1 - near[1]) ** 2) <= r2]
+
+    def clear(a, b) -> float:
+        best = math.inf
+        for s0, s1 in local:
+            best = min(best, _seg_dist(a, b, s0, s1))
+        return max(0.0, best - half_thickness)
+
+    return clear

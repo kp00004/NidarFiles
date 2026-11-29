@@ -615,3 +615,48 @@ class TestGridSnapHome:
         m = airborne(MainConfig(max_drift_correction_m=0.0))
         m.tick(4.0, flying(), self._drifted((0.4, 0.0), (0.0, 0.0, 0.0)))
         assert m._home() == (0.0, 0.0)
+
+
+class TestArenaReturn:
+    """The way home through the 1 m arena grid, flown drift-corrected."""
+
+    @staticmethod
+    def corridor():
+        from nidar_autonomy.arena_grid import OPEN, WALL, Alignment, ArenaGrid
+        al = Alignment(0.0, 0.5, 0.5, 1000)  # cell (0, r) centred on (0, r)
+        v = [[WALL, WALL] for _ in range(4)]
+        h = [[WALL], [OPEN], [OPEN], [OPEN], [WALL]]
+        return ArenaGrid(al, -1, -1, 0, 0, 1, 4, v, h)
+
+    def _seen(self, pose, drift, arena):
+        return Perception(ROOM, 0.5, pose, 0.1, None, None, drift, arena)
+
+    def test_flies_the_grid_shifted_by_the_drift_and_lands_at_the_real_entry(self):
+        m = airborne()
+        arena = self.corridor()
+        t = 3.0 + CFG.explore_budget_s + 1
+        drift = (0.3, 0.0)
+        m.tick(t, flying(pos=(0.3, 3.0, 1.0)), self._seen((0.3, 3.0, 0.0), drift, arena))
+        assert m.state == RETURNING
+        acts = m.tick(t + 0.5, flying(pos=(0.3, 3.0, 1.0)), self._seen((0.3, 3.0, 0.0), drift, arena))
+        assert "arena grid" in m.detail
+        goto = [a for a in acts if a.kind == "goto"][-1]
+        # down the corridor's middle in the SLAM frame: x = 0 + drift
+        assert goto.value[0] == pytest.approx(0.3, abs=0.05)
+        assert goto.value[1] < 3.0
+        # SLAM pose reads the recorded entry: really 0.3 m off -> not yet
+        m.tick(t + 1, flying(pos=(0.0, 0.0, 1.0)), self._seen((0.0, 0.0, 0.0), (0.5, 0.0), arena))
+        assert m.state == RETURNING
+        acts = m.tick(t + 1.5, flying(pos=(0.5, 0.1, 1.0)), self._seen((0.5, 0.1, 0.0), (0.5, 0.0), arena))
+        assert acts == [Action("set_mode", LAND)]
+
+    def test_no_open_way_falls_back_to_the_map(self):
+        from nidar_autonomy.arena_grid import WALL
+        m = airborne()
+        arena = self.corridor()
+        arena.h_edges[2][0] = WALL  # the corridor is walled off
+        t = 3.0 + CFG.explore_budget_s + 1
+        m.tick(t, flying(pos=(0.0, 3.0, 1.0)), self._seen((0.0, 3.0, 0.0), (0.0, 0.0), arena))
+        m.tick(t + 0.5, flying(pos=(0.0, 3.0, 1.0)), self._seen((0.0, 3.0, 0.0), (0.0, 0.0), arena))
+        assert m.state == RETURNING
+        assert "arena grid" not in m.detail
