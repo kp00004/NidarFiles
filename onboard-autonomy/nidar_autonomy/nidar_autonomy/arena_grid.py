@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import math
 import struct
+import threading
 from dataclasses import dataclass
 from typing import List, Optional, Sequence, Tuple
 
@@ -57,6 +58,12 @@ EDGE_BAND_M = 0.15  # half-width of the band searched across the grid line
 WALL_MIN_FRACTION = 0.4
 OPEN_MIN_FRACTION = 0.6
 OPEN_MAX_WALL_FRACTION = 0.2
+# SLAM drift: on a revisit Cartographer often redraws a wall 0.2-0.35 m off
+# its first position (and fades the first one). A straight run of wall
+# pixels parallel to the edge within SHIFTED_BAND_M of the line still counts
+# as that edge's wall (grid lines are 1 m apart, so it can't be a neighbour's).
+SHIFTED_BAND_M = 0.4
+SHIFTED_WALL_MIN = 6  # samples (of EDGE_SAMPLES) on one line parallel to the edge
 MAX_CELLS = 20  # per axis; the arena is at most 15 x 15
 NEAR_WINDOW_DEG = 2.0  # rotation search around the previous alignment
 LOCK_MIN_POINTS = 300  # ...used only if that one saw at least this much wall
@@ -216,17 +223,26 @@ def estimate_alignment(m: OccupancyMap, near: Optional[Alignment] = None) -> Opt
     return Alignment(theta, _phase(us), _phase(vs), support)
 
 
-def _edge_state(m: OccupancyMap, al: Alignment, along_u: bool, fixed: float, start: float) -> int:
-    """State of the grid-line segment fixed = const, from start to start + 1.
-    along_u: the segment runs along u (a horizontal edge, v = fixed)."""
+def _edge_counts(
+    m: OccupancyMap, al: Alignment, along_u: bool, fixed: float, start: float
+) -> Tuple[int, int, int, int]:
+    """(wall, free, clear, line) sample counts of the grid-line segment
+    fixed = const, from start to start + 1 (along_u: the segment runs along
+    u, a horizontal edge, v = fixed). Of EDGE_SAMPLES points along it:
+    wall = a wall pixel in the +-EDGE_BAND_M band, free = no wall and free on
+    both sides, clear = every pixel of the band known free (no wall, no
+    unknown); line = the most samples with a wall pixel on one line parallel
+    to the edge within +-SHIFTED_BAND_M (only looked for when wall is short
+    of a WALL, else 0)."""
     res = m.resolution
     nband = max(1, int(round(EDGE_BAND_M / res)))
-    wall = free = 0
+    wall = free = clear = 0
     span = 1.0 - 2 * EDGE_MARGIN
-    for i in range(EDGE_SAMPLES):
-        t = start + EDGE_MARGIN + span * (i + 0.5) / EDGE_SAMPLES
+    ts = [start + EDGE_MARGIN + span * (i + 0.5) / EDGE_SAMPLES for i in range(EDGE_SAMPLES)]
+    for t in ts:
         hit = False
         free_before = free_after = False
+        all_free = True
         for k in range(-nband, nband + 1):
             d = fixed + k * res
             x, y = al.to_map(t, d) if along_u else al.to_map(d, t)
@@ -239,15 +255,41 @@ def _edge_state(m: OccupancyMap, al: Alignment, along_u: bool, fixed: float, sta
                     free_before = True
                 elif k > 0:
                     free_after = True
+            else:
+                all_free = False
         if hit:
             wall += 1
         elif free_before and free_after:  # seen free on both sides: can pass here
             free += 1
-    if wall >= WALL_MIN_FRACTION * EDGE_SAMPLES:
+            if all_free:
+                clear += 1
+    line = 0
+    if wall < WALL_MIN_FRACTION * EDGE_SAMPLES:
+        nwide = max(nband, int(round(SHIFTED_BAND_M / res)))
+        rows = [0] * (2 * nwide + 1)  # per offset row: bit i = sample i hit a wall pixel
+        for i, t in enumerate(ts):
+            for k in range(-nwide, nwide + 1):
+                d = fixed + k * res
+                x, y = al.to_map(t, d) if along_u else al.to_map(d, t)
+                if m.value_at(x, y) >= OCCUPIED_MIN:
+                    rows[k + nwide] |= 1 << i
+        # two neighbouring rows: a wall between pixel rows or slightly tilted
+        line = max(bin(rows[j] | rows[j + 1]).count("1") for j in range(len(rows) - 1))
+    return wall, free, clear, line
+
+
+def _classify(wall: int, free: int, line: int = 0) -> int:
+    if wall >= WALL_MIN_FRACTION * EDGE_SAMPLES or line >= SHIFTED_WALL_MIN:
         return WALL
     if free >= OPEN_MIN_FRACTION * EDGE_SAMPLES and wall <= OPEN_MAX_WALL_FRACTION * EDGE_SAMPLES:
         return OPEN
     return UNKNOWN
+
+
+def _edge_state(m: OccupancyMap, al: Alignment, along_u: bool, fixed: float, start: float) -> int:
+    """State of the grid-line segment fixed = const, from start to start + 1."""
+    wall, free, _, line = _edge_counts(m, al, along_u, fixed, start)
+    return _classify(wall, free, line)
 
 
 def _cell_evidence(m: OccupancyMap, al: Alignment) -> dict:
@@ -334,12 +376,17 @@ def _window(ev: dict, eu: int, ev_: int) -> Tuple[int, int, int, int]:
 
 
 def build_grid(
-    m: OccupancyMap, al: Alignment, start_x: float = 0.0, start_y: float = 0.0
+    m: OccupancyMap,
+    al: Alignment,
+    start_x: float = 0.0,
+    start_y: float = 0.0,
+    memory: Optional["EdgeMemory"] = None,
 ) -> Optional[ArenaGrid]:
     """Edge states for every cell the map has seen (free space or wall inside
     it). start_x/y: where the drone took off in the map frame (Cartographer's
     origin by default); its cell is (0, 0) and is always in the grid. At most
-    MAX_CELLS per axis (see _window)."""
+    MAX_CELLS per axis (see _window). memory: the EdgeMemory kept across
+    updates (sticky walls), or None for this map alone."""
     evidence = _cell_evidence(m, al)
     if not evidence:
         return None
@@ -348,16 +395,165 @@ def build_grid(
     ev = math.floor(sv - al.offset_v)
     u0, u1, v0, v1 = _window(evidence, eu, ev)
     cols, rows = u1 - u0 + 1, v1 - v0 + 1
+    if memory is not None:
+        memory.begin(al)
+
+    def state(key, along_u: bool, fixed: float, start: float) -> int:
+        counts = _edge_counts(m, al, along_u, fixed, start)
+        return _classify(counts[0], counts[1], counts[3]) if memory is None else memory.edge(key, counts)
 
     v_edges = [
-        [_edge_state(m, al, False, al.offset_u + (u0 + k), al.offset_v + (v0 + r)) for k in range(cols + 1)]
+        [state(("v", u0 + k, v0 + r), False, al.offset_u + (u0 + k), al.offset_v + (v0 + r)) for k in range(cols + 1)]
         for r in range(rows)
     ]
     h_edges = [
-        [_edge_state(m, al, True, al.offset_v + (v0 + k), al.offset_u + (u0 + c)) for c in range(cols)]
+        [state(("h", u0 + c, v0 + k), True, al.offset_v + (v0 + k), al.offset_u + (u0 + c)) for c in range(cols)]
         for k in range(rows + 1)
     ]
     return ArenaGrid(al, eu, ev, u0 - eu, v0 - ev, cols, rows, v_edges, h_edges)
+
+
+STICKY_MIN_SAMPLES = 6  # an edge read this strongly as wall (band or shifted line) ...
+STICKY_MIN_UPDATES = 3  # ... in this many grid updates stays WALL from then on
+FLOWN_MARGIN = 0.25  # pose this far inside a cell (from every grid line) counts as in it
+TRACK_MAX = 5000  # poses kept between grid updates (5 Hz: 1000 s)
+
+
+class EdgeMemory:
+    """Sticky walls for the arena grid (pass the same instance to every
+    build_grid call).
+
+    Why: on a revisit SLAM has drifted 0.1-0.3 m, and Cartographer counts the
+    new scans' free-space hits through the old wall position, so a wall that
+    was clearly mapped fades to free (2026-11-28 annex5 runs: 3-20 of ~230
+    walls lost by the end, every one read clear free across the whole band
+    for the rest of the flight). The map alone can't tell such a faded wall
+    from a real opening, so an edge read as a strong wall
+    (>= STICKY_MIN_SAMPLES) in STICKY_MIN_UPDATES updates stays WALL until
+    the drone itself flies through it (its SLAM pose moves from well inside
+    one cell to well inside the 4-neighbour across that edge; add_pose).
+    open_updates > 0 also re-opens it after that many updates in a row with
+    the whole band clear free and no wall line near (off by default: the
+    faded walls above would re-open too).
+
+    Edges are keyed by grid-line index in the alignment's frame (not by
+    window position), so they stay on their edge as the map and the window
+    grow; when the alignment moves the keys follow the grid lines
+    (_index_shift: only an offset wrapping across 0 / 1 shifts them)."""
+
+    def __init__(
+        self,
+        min_samples: int = STICKY_MIN_SAMPLES,
+        min_updates: int = STICKY_MIN_UPDATES,
+        open_updates: int = 0,
+    ) -> None:
+        self.min_samples = min_samples
+        self.min_updates = min_updates
+        self.open_updates = open_updates
+        self.strong: dict = {}  # key -> updates it read as a strong wall
+        self.open_streak: dict = {}  # sticky key -> updates in a row read clear open
+        self.flown: set = set()  # keys the drone flew through
+        self._al: Optional[Alignment] = None
+        self._last_cell: Optional[Tuple[int, int]] = None
+        self._poses: List[Tuple[float, float]] = []
+        self._lock = threading.Lock()
+
+    # -- inputs ---------------------------------------------------------------
+
+    def add_pose(self, x: float, y: float) -> None:
+        """Drone (SLAM) position in the map frame; any thread, a few Hz."""
+        with self._lock:
+            self._poses.append((x, y))
+            if len(self._poses) > TRACK_MAX:
+                del self._poses[: len(self._poses) - TRACK_MAX]
+
+    def is_sticky(self, key) -> bool:
+        return key not in self.flown and self.strong.get(key, 0) >= self.min_updates
+
+    # -- build_grid hooks ---------------------------------------------------------
+
+    def begin(self, al: Alignment) -> None:
+        """Start of a grid update under alignment al: move the keys if the
+        alignment changed, then take in the poses since the last update."""
+        if self._al is not None and self._al != al:
+            su, sv = self._index_shift(self._al, al)
+            if su or sv:
+                self.strong = {(o, a + su, b + sv): n for (o, a, b), n in self.strong.items()}
+                self.open_streak = {(o, a + su, b + sv): n for (o, a, b), n in self.open_streak.items()}
+                self.flown = {(o, a + su, b + sv) for (o, a, b) in self.flown}
+                if self._last_cell is not None:
+                    self._last_cell = (self._last_cell[0] + su, self._last_cell[1] + sv)
+        self._al = al
+        with self._lock:
+            poses, self._poses = self._poses, []
+        for x, y in poses:
+            cell = self._confident_cell(al, x, y)
+            if cell is None:
+                continue
+            last = self._last_cell
+            self._last_cell = cell
+            if last is None or cell == last:
+                continue
+            du, dv = cell[0] - last[0], cell[1] - last[1]
+            if abs(du) + abs(dv) != 1:
+                continue  # jumped (missed poses / diagonal): which edge is unclear
+            if du:
+                key = ("v", max(cell[0], last[0]), cell[1])
+            else:
+                key = ("h", cell[0], max(cell[1], last[1]))
+            self.flown.add(key)
+            self.open_streak.pop(key, None)
+
+    def edge(self, key, counts: Tuple[int, int, int, int]) -> int:
+        """State of one edge this update, from its _edge_counts."""
+        wall, free, clear, line = counts
+        if key in self.flown:
+            # flown through: open, whatever a drifted wall nearby says
+            return _classify(wall, free)
+        raw = _classify(wall, free, line)
+        if max(wall, line) >= self.min_samples:
+            self.strong[key] = self.strong.get(key, 0) + 1
+            self.open_streak.pop(key, None)
+        if not self.is_sticky(key) or raw == WALL:
+            return raw
+        if self.open_updates > 0:
+            if raw == OPEN and clear >= EDGE_SAMPLES and line == 0:
+                n = self.open_streak.get(key, 0) + 1
+                if n >= self.open_updates:
+                    del self.strong[key]
+                    self.open_streak.pop(key, None)
+                    return raw
+                self.open_streak[key] = n
+            else:
+                self.open_streak.pop(key, None)
+        return WALL
+
+    # -- helpers ------------------------------------------------------------------
+
+    @staticmethod
+    def _confident_cell(al: Alignment, x: float, y: float) -> Optional[Tuple[int, int]]:
+        u, v = al.to_arena(x, y)
+        fu, fv = u - al.offset_u, v - al.offset_v
+        ku, kv = math.floor(fu), math.floor(fv)
+        if min(fu - ku, fv - kv) < FLOWN_MARGIN or max(fu - ku, fv - kv) > 1.0 - FLOWN_MARGIN:
+            return None
+        return ku, kv
+
+    @staticmethod
+    def _index_shift(old: Alignment, new: Alignment) -> Tuple[int, int]:
+        """How the grid-line indices move from old to new. The alignment is
+        fitted to the walls, so a change means the map content moved (or the
+        fit jittered): every grid line moved by the smallest amount that
+        explains the offset change, i.e. the indices only shift when an
+        offset wraps across 0 / 1 (0.99 -> 0.01: line k + 0.99 is now
+        k + 1 + 0.01). A turn of the content about the map origin leaves
+        arena coordinates as they are."""
+
+        def shift(a: float, b: float) -> int:
+            d = (b - a + 0.5) % 1.0 - 0.5
+            return round(a + d - b)
+
+        return shift(old.offset_u, new.offset_u), shift(old.offset_v, new.offset_v)
 
 
 def edge_stream(grid: ArenaGrid) -> List[int]:

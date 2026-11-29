@@ -62,7 +62,7 @@ from std_msgs.msg import String
 
 from .param_bridge_logic import addressed_to_jetson, refusal, typed_value
 from .radio_command_logic import CommandGate, Decision, Readiness
-from .arena_grid import Alignment, OccupancyMap, build_grid, estimate_alignment
+from .arena_grid import Alignment, EdgeMemory, OccupancyMap, build_grid, estimate_alignment
 from .map_grid import coarsen
 from .radio_telemetry import (
     DEFAULT_ARENA_RATE_HZ,
@@ -166,6 +166,9 @@ class RadioCommandNode(Node):
         self._arena_period_s = float(self.declare_parameter("arena_period_s", 3.0).value)
         self._latest_map: Optional[OccupancyGrid] = None
         self._arena_alignment: Optional[Alignment] = None
+        # Sticky arena walls (arena_grid.EdgeMemory): a wall SLAM fades on a
+        # revisit stays in the grid until the drone flies through that edge.
+        self._arena_memory = EdgeMemory()
         self._param_text_id = 0
 
         self._gate = CommandGate()
@@ -237,6 +240,8 @@ class RadioCommandNode(Node):
         if self._arena_rate_hz > 0 and self._map_rate_hz > 0:
             self._arena_worker = threading.Thread(target=self._arena_loop, daemon=True)
             self._arena_worker.start()
+            # the drone's track for the sticky walls' fly-through check
+            self.create_timer(0.2, self._track_pose)
 
         self.get_logger().info(
             f"[{_now()}] radio_command_node: port {self._port} "
@@ -334,11 +339,20 @@ class RadioCommandNode(Node):
                         f"grid lines at {al.offset_u:.2f} / {al.offset_v:.2f} m"
                     )
                 self._arena_alignment = al
-                grid = build_grid(m, al)
+                grid = build_grid(m, al, memory=self._arena_memory)
                 if grid is not None:
                     self._telemetry.update_arena(time.monotonic(), grid)
             except Exception as exc:  # noqa: BLE001 -- never take the radio node down
                 self.get_logger().error(f"[{_now()}] arena grid failed: {exc!r}")
+
+    def _track_pose(self) -> None:
+        if self._tf_buffer is None:
+            return
+        try:
+            t = self._tf_buffer.lookup_transform("map", "laser", Time())
+        except Exception:  # noqa: BLE001 -- no SLAM running / not yet
+            return
+        self._arena_memory.add_pose(t.transform.translation.x, t.transform.translation.y)
 
     def _update_slam_pose(self) -> None:
         if self._tf_buffer is None:
