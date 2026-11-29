@@ -484,6 +484,25 @@ class TestGridThenFrontier:
         ex.arrived(choice.goal)
         assert ex.goal is None and choice.goal in ex.frontier.reached
 
+    def test_keeps_the_frontier_goal_while_the_grid_flickers(self):
+        """Run 20261129_064349: grid goal / nothing / grid goal ... every
+        replan, the frontier explorer's 15 m goal picked in between -- the
+        drone stayed put for ~3 min. A frontier goal is flown till reached."""
+        from explore_logic import Choice, GridThenFrontierExplorer
+        rows = ["#" * 30] + ["#" + "." * 18 + "?" * 10 + "#"] * 10 + ["#" * 30]
+        grid = grid_from_rows(rows)
+        ex = GridThenFrontierExplorer(ExploreConfig(hard_clearance_m=0.3, min_frontier_cells=3, explore_mode="grid"))
+        near = Choice(goal=(0.9, 0.6), path=[(0.5, 0.6), (0.9, 0.6)], frontier_count=2)
+        flicker = iter([None, near, None, near])
+        ex.grid.choose = lambda *a, **k: next(flicker)
+        first = ex.choose(grid, (0.5, 0.6), EntryPose(0.5, 0.6, 0.0))
+        assert ex.active is ex.frontier
+        for _ in range(3):
+            again = ex.choose(grid, (0.5, 0.6), EntryPose(0.5, 0.6, 0.0))
+            assert again.goal == first.goal
+        ex.arrived(first.goal)  # reached: the grid's turn again
+        assert ex.choose(grid, (0.5, 0.6), EntryPose(0.5, 0.6, 0.0)) == near
+
     def test_complete_only_when_both_see_nothing(self):
         from explore_logic import GridThenFrontierExplorer
         ex = GridThenFrontierExplorer(ExploreConfig(hard_clearance_m=0.3, explore_mode="grid"))

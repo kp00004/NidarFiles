@@ -1679,6 +1679,15 @@ class GridThenFrontierExplorer:
         self.active.fail(goal)
 
     def choose(self, grid_dict: dict, pose: Point, entry: EntryPose, grid: Optional[PlanningGrid] = None) -> Optional[Choice]:
+        if self.active is self.frontier and self.frontier.goal is not None:
+            # Once the frontier explorer has a goal, fly it until it is
+            # reached / given up: the grid's edge test flickers near drifted
+            # walls (a near goal one replan, nothing the next), and switching
+            # every 5 s between that and a 15 m frontier left the drone in
+            # place for ~3 min (Gazebo annex5 grid run 20261129_064349).
+            choice = self.frontier.choose(grid_dict, pose, entry, grid)
+            if choice is not None:
+                return choice
         choice = self.grid.choose(grid_dict, pose, entry, grid)
         if choice is not None:
             self.active = self.grid
