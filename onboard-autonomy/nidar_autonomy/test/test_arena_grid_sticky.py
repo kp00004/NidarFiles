@@ -66,7 +66,7 @@ def test_wall_stays_after_fade(maps):
 
 def test_wall_seen_too_few_times_is_not_sticky(maps):
     full, faded = maps
-    gs, _ = grids([full] * 2 + [faded], EdgeMemory())
+    gs, _ = grids([full] + [faded], EdgeMemory())
     assert west(gs[-1], 3, 3) == OPEN
 
 
@@ -98,7 +98,7 @@ def test_repeated_clear_open_reopens_only_when_enabled(maps):
     gs_off, _ = grids([full] * 3 + [faded] * 6, off)
     gs_on, _ = grids([full] * 3 + [faded] * 6, on)
     assert all(west(g, 3, 3) == WALL for g in gs_off)
-    assert [west(g, 3, 3) for g in gs_on[3:]] == [WALL, WALL, OPEN, OPEN, OPEN, OPEN]
+    assert [west(g, 3, 3) for g in gs_on[3:]] == [WALL, WALL, OPEN, OPEN, OPEN, OPEN]  # 3 clear updates
 
 
 @pytest.mark.parametrize("shift", [(-0.3, 0.0), (0.45, 0.2), (0.0, -0.35)])

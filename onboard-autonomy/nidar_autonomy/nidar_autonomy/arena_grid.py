@@ -418,8 +418,11 @@ def build_grid(
     return ArenaGrid(al, eu, ev, u0 - eu, v0 - ev, cols, rows, v_edges, h_edges)
 
 
-STICKY_MIN_SAMPLES = 6  # an edge read this strongly as wall (band or shifted line) ...
-STICKY_MIN_UPDATES = 3  # ... in this many grid updates stays WALL from then on
+# 9 annex5 runs (eval_arena_walls.py, 10 s snapshots): 5 / 2 kept all but 2 of
+# the 1900+ walls ever mapped with no false wall the raw grid didn't have too;
+# 4 / 2 kept all and added 2 false ones; false walls never read above 4.
+STICKY_MIN_SAMPLES = 5  # an edge read this strongly as wall (of EDGE_SAMPLES) ...
+STICKY_MIN_UPDATES = 2  # ... in this many grid updates stays WALL from then on
 FLOWN_MARGIN = 0.25  # pose this far inside a cell (from every grid line) counts as in it
 TRACK_MAX = 5000  # poses kept between grid updates (5 Hz: 1000 s)
 
