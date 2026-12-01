@@ -168,7 +168,7 @@ export default function TimelinePanel() {
       </div>
       <div className="relative h-4 text-[10px] text-dim tabular-nums mb-2">
         {(local ? [0, end / 2, end] : TICKS_S.filter((s) => s <= end)).map((s) => (
-          <span key={s} className="absolute -translate-x-1/2 first:translate-x-0" style={{ left: pct(s) }}>
+          <span key={s} className="absolute -translate-x-1/2 first:translate-x-0 last:-translate-x-full" style={{ left: pct(s) }}>
             {mmss(s)}
           </span>
         ))}
