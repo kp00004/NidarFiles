@@ -92,6 +92,12 @@ HOVER_VALUE_KEYS = {
     "hv_dur": "duration_s",
     "hv_elap": "elapsed_hover_s",
 }
+# Main mission clock for the Timeline panel (app/mission_timeline.py): seconds
+# since START on the mission's own clock, and the second it expects to turn back.
+MISSION_VALUE_KEYS = {
+    "mm_elap": "mission_elapsed_s",
+    "mm_turn": "turnback_at_s",
+}
 
 STATUSTEXT_CHUNK_LEN = 50
 

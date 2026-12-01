@@ -20,6 +20,7 @@ import CameraPanel from "./components/CameraPanel";
 import PerceptionPanel from "./components/PerceptionPanel";
 import SimulationPanel from "./components/SimulationPanel";
 import Sim3DPanel from "./components/Sim3DPanel";
+import TimelinePanel from "./components/TimelinePanel";
 import Footer from "./components/Footer";
 
 export default function App() {
@@ -114,6 +115,7 @@ export default function App() {
         data-testid="mission-panels"
         className={view === "mission" ? "grid grid-cols-[repeat(auto-fit,minmax(260px,1fr))] gap-3" : "hidden"}
       >
+        <TimelinePanel />
         {simViewUrl && <Sim3DPanel url={simViewUrl} />}
         <ConnectionPanel telemetry={telemetry} />
         <FlightPanel telemetry={telemetry} />

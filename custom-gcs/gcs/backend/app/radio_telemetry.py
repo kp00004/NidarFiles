@@ -35,6 +35,7 @@ from collections import deque
 from typing import Any, Callable, Optional
 
 from .flight_track import FlightTrack
+from .mission_timeline import MissionTimeline
 from .radio_protocol import (
     ARDUCOPTER_MODE_NAMES,
     ARENA_EDGES_PER_PART,
@@ -46,6 +47,7 @@ from .radio_protocol import (
     MAV_MODE_FLAG_GUIDED_ENABLED,
     MAV_MODE_FLAG_SAFETY_ARMED,
     MISSION_NAMES_BY_CODE,
+    MISSION_VALUE_KEYS,
     MAP_ROWS_TYPE,
     MISSION_STATE_NAMES,
     PARAM_TEXT_PREFIX,
@@ -174,6 +176,9 @@ class RadioTelemetryClient:
         # every SLAM position (map frame) of this mission run, for the Map
         # panel's flown-path trail (GET /api/track)
         self._track = FlightTrack()
+        # phase changes + what the mission did, for the Timeline panel
+        # (GET /api/mission/timeline)
+        self._timeline = MissionTimeline()
 
     # -- input (RadioLink reader thread) -------------------------------------------
 
@@ -186,6 +191,7 @@ class RadioTelemetryClient:
                 if kind == "HEARTBEAT":
                     self._store("jetson", MISSION_STATE_NAMES.get(msg.custom_mode & 0xFF, "unknown"), now)
                     self._mission_id = MISSION_NAMES_BY_CODE.get((msg.custom_mode >> 8) & 0xFF)
+                    self._timeline.on_state(now, self._values["jetson"], self._mission_id)
                 elif kind == "TUNNEL" and msg.payload_type in (MAP_ROWS_TYPE, SLAM_POSE_TYPE, ARENA_GRID_TYPE):
                     payload = bytes(msg.payload[: msg.payload_length])
                     if msg.payload_type == MAP_ROWS_TYPE:
@@ -211,6 +217,9 @@ class RadioTelemetryClient:
                         self._range.append((now, round(msg.value, 3)))
                         while self._range and now - self._range[0][0] > ALTITUDE_HISTORY_S:
                             self._range.popleft()
+                elif kind == "NAMED_VALUE_FLOAT" and msg.name in MISSION_VALUE_KEYS:
+                    if math.isfinite(msg.value):
+                        self._timeline.on_value(now, MISSION_VALUE_KEYS[msg.name], round(msg.value, 1))
                 elif kind == "NAMED_VALUE_FLOAT" and msg.name in HOVER_VALUE_KEYS:
                     self._hover[HOVER_VALUE_KEYS[msg.name]] = (round(msg.value, 2), now)
                 elif kind == "STATUSTEXT":
@@ -219,12 +228,14 @@ class RadioTelemetryClient:
                         if text != self._values.get("mission_detail"):
                             self._add_mission_message(text)
                         self._store("mission_detail", text, now)
+                        self._timeline.on_detail(now, text)
             elif source == _FCU:
                 if kind == "HEARTBEAT":
                     armed = bool(msg.base_mode & MAV_MODE_FLAG_SAFETY_ARMED)
                     if armed and not self._armed and self._altitude:
                         self._ground_z = self._altitude[-1][1]
                     self._armed = armed
+                    self._timeline.on_fcu(now, armed, ARDUCOPTER_MODE_NAMES.get(msg.custom_mode, "UNKNOWN"))
                     self._store("fcu", {
                         "armed": bool(msg.base_mode & MAV_MODE_FLAG_SAFETY_ARMED),
                         "guided": bool(msg.base_mode & MAV_MODE_FLAG_GUIDED_ENABLED),
@@ -393,6 +404,17 @@ class RadioTelemetryClient:
     def reset_track(self, run_key: Optional[str]) -> None:
         """A new mission START was sent: start a new flown path."""
         self._track.reset(run_key)
+
+    def mission_timeline(self) -> dict:
+        """The Timeline panel's data: phases, events, what it's doing now
+        (app/mission_timeline.py)."""
+        with self._lock:
+            return self._timeline.snapshot(self._clock())
+
+    def reset_timeline(self, run_key: Optional[str]) -> None:
+        """A START the Jetson accepted: a new timeline starts."""
+        with self._lock:
+            self._timeline.reset(self._clock(), run_key)
 
     def latest(self, topic: str) -> Any:
         with self._lock:

@@ -418,6 +418,46 @@ export interface TrackResponse {
   min_spacing_m: number | null;
 }
 
+// GET /api/mission/timeline (backend app/mission_timeline.py): the current
+// or last mission run for the Timeline panel. Times are mission seconds.
+export interface TimelinePhase {
+  phase: string; // preflight / takeoff / hover / explore / return / land
+  start_s: number;
+  end_s: number | null; // null = still in it
+}
+
+export interface TimelineEvent {
+  t_s: number;
+  level: string; // info / phase / turn / good / warn / failsafe
+  text: string;
+  count: number; // repeats merged into this line (goals, reroutes)
+  last_t_s: number | null;
+}
+
+export interface TimelineResponse {
+  available: boolean;
+  run_key: string | null;
+  mission: string | null;
+  active: boolean;
+  state: string | null;
+  phase: string | null;
+  label: string | null;
+  doing: string | null;
+  detail: string | null;
+  elapsed_s: number | null;
+  mission_clock: boolean;
+  budget_s: number | null;
+  started_wall: number | null;
+  joined_mid_run: boolean;
+  turnback_at_s: number | null;
+  turned_back_at_s: number | null;
+  turn_reason: string | null;
+  explore_mode: string | null;
+  return_source: string | null;
+  phases: TimelinePhase[];
+  events: TimelineEvent[];
+}
+
 export interface LidarResponse {
   available: boolean;
   age_s: number | null;

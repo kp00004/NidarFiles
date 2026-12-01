@@ -524,6 +524,53 @@ class TrackResponse(BaseModel):
     min_spacing_m: float | None = None
 
 
+class TimelinePhase(BaseModel):
+    """One coloured segment of the Timeline panel's phase bar (mission s)."""
+
+    phase: str  # preflight / takeoff / hover / explore / return / land
+    start_s: float
+    end_s: float | None = None  # None = still in this phase
+
+
+class TimelineEvent(BaseModel):
+    """One line of the Timeline panel's event list. Repeats (exploring goals,
+    reroutes) merge into one line: count = how many, last_t_s = the latest."""
+
+    t_s: float
+    level: str  # info / phase / turn / good / warn / failsafe
+    text: str
+    count: int = 1
+    last_t_s: float | None = None
+
+
+class TimelineResponse(BaseModel):
+    """GET /api/mission/timeline: the current (or last) mission run as the
+    Timeline panel shows it -- app/mission_timeline.py. Times are mission
+    seconds since START (the Jetson's own clock when mission_clock is true)."""
+
+    available: bool = False
+    run_key: str | None = None
+    mission: str | None = None
+    active: bool = False
+    state: str | None = None
+    phase: str | None = None
+    label: str | None = None
+    doing: str | None = None
+    detail: str | None = None
+    elapsed_s: float | None = None
+    mission_clock: bool = False
+    budget_s: float | None = None
+    started_wall: float | None = None
+    joined_mid_run: bool = False
+    turnback_at_s: float | None = None
+    turned_back_at_s: float | None = None
+    turn_reason: str | None = None
+    explore_mode: str | None = None
+    return_source: str | None = None
+    phases: list[TimelinePhase] = []
+    events: list[TimelineEvent] = []
+
+
 class LidarResponse(BaseModel):
     """Live LiDAR scan reduced to sectors (radio: OBSTACLE_DISTANCE from the
     Jetson). Angles clockwise from the drone's nose; distances_cm[i] is the

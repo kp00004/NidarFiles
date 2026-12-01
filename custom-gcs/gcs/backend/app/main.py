@@ -133,6 +133,7 @@ from .schemas import (
     StatusTextResponse,
     SurvivorResponse,
     TelemetryResponse,
+    TimelineResponse,
     TrackResponse,
     VelocityResponse,
 )
@@ -366,6 +367,17 @@ def create_app(
             return TrackResponse()
         return TrackResponse(available=True, **track())
 
+    @app.get("/api/mission/timeline", response_model=TimelineResponse, tags=["missions"])
+    def mission_timeline() -> TimelineResponse:
+        """The Timeline panel: phase changes, what the mission is doing and
+        why (turn-back reason, way home, reroutes, failsafes) for the current
+        or last run, kept by the backend so a page opened mid-run sees it all.
+        Read only."""
+        timeline = getattr(ros_client, "mission_timeline", None)
+        if timeline is None:  # only the radio telemetry client keeps one
+            return TimelineResponse()
+        return TimelineResponse(available=True, **timeline())
+
     @app.get("/api/map", response_model=MapResponse, tags=["map"])
     def map_snapshot() -> MapResponse:
         msg = ros_client.latest(MAP_TOPIC)
@@ -507,6 +519,11 @@ def create_app(
         run_key = run_key_for(command, result.nonce, result.acked)
         if reset_track is not None and run_key is not None:
             reset_track(run_key)
+        # ...and so does the Timeline, but only for a START the Jetson took
+        # (a refused START must not wipe the timeline of a run in progress)
+        reset_timeline = getattr(ros_client, "reset_timeline", None)
+        if reset_timeline is not None and run_key is not None and result.accepted:
+            reset_timeline(run_key)
         if not result.acked:
             raise HTTPException(
                 status_code=504,
