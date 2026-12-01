@@ -159,8 +159,15 @@ class MainConfig:
     # in a row, moves the pose there. Run 20261129_070906: SLAM slipped 1.15 m,
     # the drift estimate (modulo 1 m) put the drone one cell west of where it
     # was and the way home ran into a wall for 25 min.
+    # Only after the way through the grid got stuck or found no OPEN way (the
+    # symptom of a wrong cell), for a few checks, at most 1 cell per axis in
+    # all: run 20261201_065411 (frontier, drift estimate right within 0.1 m)
+    # made 6 wrong shifts on a patchy grid while flying fine and landed 3 m
+    # from the entry.
     cell_shift_min_inliers: int = 15
-    cell_shift_ratio: float = 1.5
+    cell_shift_ratio: float = 1.5  # 070906 offline: true cell 67 vs claimed 34 returns
+    cell_shift_checks: int = 4  # checks (one per replan) after a stuck / no-way
+    cell_shift_max: int = 1  # total whole-cell shift per arena axis
     replan_period_s: float = 3.0  # while following a path
     idle_replan_s: float = 1.0  # while holding without one (the map updates ~1 Hz)
     exploration_done_cycles: int = 3  # replans in a row with nothing reachable
@@ -368,6 +375,7 @@ class MainMission:
         self._cell_shift = (0, 0)  # whole cells the corrected pose was moved by (arena grid frame)
         self._shift_vec = (0.0, 0.0)  # the same in the map frame
         self._shift_candidate = None
+        self._cell_checks_left = 0  # whole-cell checks still due (set by a stuck / no-way)
         self._speed_sent: Optional[float] = None
         self._transform = SimilarityTransform2D(
             smoothing=config.transform_smoothing, fit_scale=config.transform_fit_scale,
@@ -746,19 +754,25 @@ class MainMission:
         dx, dy = self._drift[0] - self._shift_vec[0], self._drift[1] - self._shift_vec[1]
         pc = (x - dx, y - dy)
         entry = (self._entry.x, self._entry.y)
-        if scan_ok and (not self._arena_mode or now - self._arena_planned >= c.replan_period_s):
+        if (scan_ok and self._cell_checks_left > 0
+                and (not self._arena_mode or now - self._arena_planned >= c.replan_period_s)):
+            self._cell_checks_left -= 1
             shift, n_best, n_zero = best_cell_shift(seen.arena, pc, yaw, seen.scan_points)
-            if shift != (0, 0) and n_best >= c.cell_shift_min_inliers and n_best >= c.cell_shift_ratio * max(1, n_zero):
+            total = (self._cell_shift[0] + shift[0], self._cell_shift[1] + shift[1])
+            if (shift != (0, 0) and n_best >= c.cell_shift_min_inliers
+                    and n_best >= c.cell_shift_ratio * max(1, n_zero)
+                    and max(abs(total[0]), abs(total[1])) <= c.cell_shift_max):
                 if self._shift_candidate == shift:
-                    self._cell_shift = (self._cell_shift[0] + shift[0], self._cell_shift[1] + shift[1])
+                    self._cell_checks_left = 0
+                    self._cell_shift = total
                     th = seen.arena.alignment.theta_rad
                     ca, sa = math.cos(th), math.sin(th)
                     sc, sr = self._cell_shift
                     self._shift_vec = (sc * ca - sr * sa, sc * sa + sr * ca)
                     self._shift_candidate = None
                     self._arena_planned = -math.inf  # replan from the right cell
-                    self.detail = (f"{self._return_reason} -- the scan fits the arena grid {shift} cell(s) over: "
-                                   f"pose moved, home through the grid")
+                    self.detail = (f"{self._return_reason} -- the scan fits the arena grid {shift} cell(s) over "
+                                   f"({n_best} vs {n_zero} returns): pose moved, home through the grid")
                     dx, dy = self._drift[0] - self._shift_vec[0], self._drift[1] - self._shift_vec[1]
                     pc = (x - dx, y - dy)
                 else:
@@ -771,6 +785,7 @@ class MainMission:
             path = route(seen.arena, pc, entry)
             if path is None:
                 if self._arena_mode:
+                    self._cell_checks_left = c.cell_shift_checks  # maybe the wrong cell
                     self._arena_mode = False
                     self._follower.clear()
                     self._last_plan = -math.inf
@@ -785,6 +800,7 @@ class MainMission:
         walls = self._near_walls(seen, pc[0], pc[1], yaw, None) if scan_ok else []
         cmd = self._follower.step(now, pc, yaw, walls, clearance_fn(self._arena_walls, pc))
         if cmd.stuck:
+            self._cell_checks_left = c.cell_shift_checks  # maybe the wrong cell: check when back on the grid
             self._arena_mode = False
             self._arena_off_until = now + c.arena_return_retry_s
             self._follower.clear()
