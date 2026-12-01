@@ -116,7 +116,16 @@ export default function App() {
         className={view === "mission" ? "grid grid-cols-[repeat(auto-fit,minmax(260px,1fr))] gap-3" : "hidden"}
       >
         <TimelinePanel />
-        {simViewUrl && <Sim3DPanel url={simViewUrl} />}
+        {/* SLAM map beside the true sim (Gazebo), to compare them; stacked
+            under ~1100 px. No sim (real flight): the Map alone, full row. */}
+        {simViewUrl ? (
+          <div className="col-span-full grid grid-cols-1 min-[1100px]:grid-cols-2 gap-3" data-testid="map-sim-row">
+            <MapPanel telemetry={telemetry} fill />
+            <Sim3DPanel url={simViewUrl} fill />
+          </div>
+        ) : (
+          <MapPanel telemetry={telemetry} />
+        )}
         <ConnectionPanel telemetry={telemetry} />
         <FlightPanel telemetry={telemetry} />
         <AltitudePanel />
@@ -131,7 +140,6 @@ export default function App() {
         <SurvivorsPanel />
         <PerceptionPanel />
         <StatusTextPanel telemetry={telemetry} />
-        <MapPanel telemetry={telemetry} />
         <CameraPanel />
       </div>
 

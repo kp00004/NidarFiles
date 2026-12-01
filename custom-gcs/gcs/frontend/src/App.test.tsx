@@ -4,6 +4,11 @@ import App from "./App";
 import * as api from "./api";
 import type { TelemetryResponse } from "./types";
 
+// the real Gazebo viewer needs WebGL; a stub is enough for the layout
+vi.mock("./components/Sim3DPanel", () => ({
+  default: ({ fill }: { fill?: boolean }) => <div data-testid="sim3d-stub" data-fill={String(Boolean(fill))} />,
+}));
+
 const TELEMETRY: TelemetryResponse = {
   connected: true,
   mission_state: "searching",
@@ -29,6 +34,34 @@ afterEach(() => {
 });
 
 describe("App", () => {
+  it("puts the Map (left) and the Gazebo view (right) side by side under the timeline in the sim", async () => {
+    vi.spyOn(api, "getTelemetry").mockResolvedValue(TELEMETRY);
+    vi.spyOn(api, "getMissions").mockResolvedValue([]);
+    vi.spyOn(api, "getHealth").mockResolvedValue({
+      connected: true, ros_status: "disabled", telemetry_source: "radio", setup_enabled: false,
+      rosbridge_host: "127.0.0.1", rosbridge_port: 9090, sim_view_url: "ws://127.0.0.1:9010",
+    });
+    render(<App />);
+    const row = await screen.findByTestId("map-sim-row");
+    expect(row).toHaveClass("col-span-full", "min-[1100px]:grid-cols-2");
+    const [map, sim] = Array.from(row.children);
+    expect(map).toHaveTextContent("Map");
+    expect(sim).toHaveAttribute("data-testid", "sim3d-stub");
+    expect(sim).toHaveAttribute("data-fill", "true");
+    const panels = Array.from(screen.getByTestId("mission-panels").children);
+    expect(panels[0]).toHaveTextContent("Mission timeline");
+    expect(panels[1]).toBe(row);
+  });
+
+  it("without the sim the Map takes a full row of its own", async () => {
+    vi.spyOn(api, "getTelemetry").mockResolvedValue(TELEMETRY);
+    vi.spyOn(api, "getMissions").mockResolvedValue([]);
+    render(<App />);
+    expect(await screen.findByText(/GPS \(GPS missions only\)/)).toBeInTheDocument();
+    expect(screen.queryByTestId("map-sim-row")).toBeNull();
+    expect(screen.getByRole("heading", { name: "Map" }).parentElement).toHaveClass("col-span-full");
+  });
+
   it("shows the bench Setup section only when the backend enables it", async () => {
     vi.spyOn(api, "getTelemetry").mockResolvedValue(TELEMETRY);
     vi.spyOn(api, "getMissions").mockResolvedValue([]);

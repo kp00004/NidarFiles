@@ -67,7 +67,9 @@ type Marker = { obj: { position: { set(x: number, y: number, z: number): void } 
 const sceneOf = (m: SceneManager | null): GzScene | null =>
   (m as unknown as { scene?: GzScene } | null)?.scene ?? null;
 
-export default function Sim3DPanel({ url }: { url: string }) {
+// fill: beside the Map (App's map/sim row) -- the view stretches to the
+// row's height (the map's square) instead of a fixed 440 px.
+export default function Sim3DPanel({ url, fill = false }: { url: string; fill?: boolean }) {
   const [status, setStatus] = useState<Status>("loading viewer");
   // Free orbit by default: the operator zooms/orbits freely; following is opt-in.
   const [mode, setModeState] = useState<CamMode>("free");
@@ -197,6 +199,10 @@ export default function Sim3DPanel({ url }: { url: string }) {
     const onResize = () => manager.current?.resize();
     window.addEventListener("resize", onResize);
     const el = document.getElementById(ELEMENT_ID);
+    // the view also changes size with the layout (beside the map, whose
+    // square grows once the map arrives), not only with the window
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(onResize) : null;
+    if (el) observer?.observe(el);
     // While the operator drags, the chase camera lets go; the wheel changes
     // how far back/up it sits.
     const down = () => (cam.current.pointerDown = true);
@@ -214,6 +220,7 @@ export default function Sim3DPanel({ url }: { url: string }) {
       cancelled = true;
       cancelAnimationFrame(raf);
       window.removeEventListener("resize", onResize);
+      observer?.disconnect();
       el?.removeEventListener("pointerdown", down);
       window.removeEventListener("pointerup", up);
       el?.removeEventListener("wheel", wheel);
@@ -272,7 +279,7 @@ export default function Sim3DPanel({ url }: { url: string }) {
   const dot =
     status === "connected" ? "bg-ok" : status === "connecting" || status === "loading viewer" ? "bg-warn" : "bg-bad";
   return (
-    <Panel title="Simulation — Gazebo 3D (Main Mission (Sim))" className="col-span-full">
+    <Panel title="Simulation — Gazebo 3D (Main Mission (Sim))" className={fill ? "flex flex-col min-w-0" : "col-span-full"}>
       <div className="flex items-center justify-between mb-2 text-xs">
         <span className="flex items-center gap-2" data-testid="sim3d-status">
           <span className={`inline-block w-2 h-2 rounded-full ${dot}`} />
@@ -325,7 +332,10 @@ export default function Sim3DPanel({ url }: { url: string }) {
           </button>
         </span>
       </div>
-      <div id={ELEMENT_ID} className="w-full h-[440px] rounded-md overflow-hidden bg-black" />
+      <div
+        id={ELEMENT_ID}
+        className={`w-full rounded-md overflow-hidden bg-black ${fill ? "flex-1 min-h-[440px]" : "h-[440px]"}`}
+      />
       <div className="mt-1.5 text-[11px] text-dim">
         Simulator only (not shown with the real radio). Drag to orbit, right-drag to pan, scroll to zoom.
         <b> Zoom to drone</b> jumps above it once; <b>Follow drone</b> / <b>Top follow</b> chase it smoothly (pink

@@ -30,7 +30,10 @@ const POLL_INTERVAL_MS = 1000;
 // topic) -- for the separate simulation map, see SimulationPanel.tsx,
 // which renders via the same renderOccupancyMapCanvas() but from
 // /api/simulation/map. The two never share data.
-export default function MapPanel({ telemetry }: { telemetry: TelemetryResponse | null }) {
+// fill: the map sits beside the Gazebo view (App's map/sim row) -- the
+// canvas scales to fill a square box (no stretching, letterboxed); without
+// it the panel spans the row and the canvas keeps its own pixel size.
+export default function MapPanel({ telemetry, fill = false }: { telemetry: TelemetryResponse | null; fill?: boolean }) {
   const [map, setMap] = useState<MapResponse | null>(null);
   const [coverage, setCoverage] = useState<CoverageResponse | null>(null);
   const [path, setPath] = useState<PathResponse | null>(null);
@@ -129,13 +132,19 @@ export default function MapPanel({ telemetry }: { telemetry: TelemetryResponse |
       arena: map.arena ?? null,
       trail: showTrail ? trail.points : null,
     });
-  }, [map, coverage, path, frontiers, telemetry, hasMap, trail, showTrail]);
+    if (fill) {
+      // the renderer sizes the canvas in px; beside the sim it fills its
+      // square instead (object-contain keeps the map's aspect)
+      canvas.style.width = "100%";
+      canvas.style.height = "100%";
+    }
+  }, [map, coverage, path, frontiers, telemetry, hasMap, trail, showTrail, fill]);
 
   const btn = (active: boolean) =>
     `px-2 py-0.5 rounded border ${active ? "border-accent text-text" : "border-border text-dim hover:text-text"}`;
 
   return (
-    <Panel title="Map" className="col-span-full">
+    <Panel title="Map" className={fill ? "flex flex-col min-w-0" : "col-span-full"}>
       {error && <div className="text-bad text-xs mb-2">map fetch failed: {error}</div>}
       {hasMap ? (
         <div>
@@ -183,9 +192,15 @@ export default function MapPanel({ telemetry }: { telemetry: TelemetryResponse |
               </button>
             </span>
           </div>
-          <div className="overflow-auto border border-border rounded">
-            <canvas ref={canvasRef} data-testid="map-canvas" />
-          </div>
+          {fill ? (
+            <div className="w-full aspect-square border border-border rounded bg-[#0d1217] overflow-hidden" data-testid="map-square">
+              <canvas ref={canvasRef} data-testid="map-canvas" className="block w-full h-full object-contain" />
+            </div>
+          ) : (
+            <div className="overflow-auto border border-border rounded">
+              <canvas ref={canvasRef} data-testid="map-canvas" />
+            </div>
+          )}
         </div>
       ) : (
         <div className="text-dim text-xs">
