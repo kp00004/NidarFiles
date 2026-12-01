@@ -23,6 +23,9 @@
 #   score a run (2nd WSL shell, before START): python3 sim/tools/score_run.py --record run.csv --maze annex5 --auto-stop
 #                                then again later: python3 sim/tools/score_run.py --csv run.csv --maze annex5
 #                                 instead of the default nidar_sim test maze (options combine)
+#   start_sim.sh --ekf-slam   OPTIONAL EKF-SLAM mode (or NIDAR_EKF_SLAM=1): Cartographer's pose
+#                             into the EKF (vision_pose_bridge_node + sim/params/nidar_sitl_ekfslam.parm,
+#                             own SITL eeprom dir). Off by default: the flow-only EKF as before.
 # Ctrl+C stops everything. Logs: ~/NidarFiles/logs/sim_<time>/ (or the repo's logs/)
 set -uo pipefail
 [ "$(id -u)" -eq 0 ] && { echo "ERROR: run as your normal user, not with sudo." >&2; exit 1; }
@@ -40,16 +43,19 @@ HOME_LOC="12.9165,79.1325,216,90"
 
 GUI=false
 MAZE=nidar_sim
+EKF_SLAM=false
+[ "${NIDAR_EKF_SLAM:-0}" = 1 ] && EKF_SLAM=true
 while [ $# -gt 0 ]; do
   case "$1" in
     --gui) GUI=true ;;
+    --ekf-slam) EKF_SLAM=true ;;
     --world)
       shift
       case "${1:-}" in
         nidar_sim|annex5) MAZE=$1 ;;
         *) echo "unknown world: ${1:-} (use nidar_sim or annex5)"; exit 1 ;;
       esac ;;
-    *) echo "unknown option: $1 (use --gui, --world nidar_sim|annex5)"; exit 1 ;;
+    *) echo "unknown option: $1 (use --gui, --world nidar_sim|annex5, --ekf-slam)"; exit 1 ;;
   esac
   shift
 done
@@ -93,8 +99,9 @@ gz sim --help >/dev/null 2>&1 || fail "'gz sim' not available -- is gz-harmonic 
 export GZ_SIM_SYSTEM_PLUGIN_PATH="$AP_GAZEBO/build${GZ_SIM_SYSTEM_PLUGIN_PATH:+:$GZ_SIM_SYSTEM_PLUGIN_PATH}"
 export GZ_SIM_RESOURCE_PATH="$GEN/models:$AP_GAZEBO/models:$AP_GAZEBO/worlds${GZ_SIM_RESOURCE_PATH:+:$GZ_SIM_RESOURCE_PATH}"
 export NIDAR_SIM=1  # mission.py: only the Sim mission may start here
+if $EKF_SLAM; then export NIDAR_EKF_SLAM=1; else export NIDAR_EKF_SLAM=0; fi  # mission.py logs/reports the EKF source
 
-OURS='gz sim.*nidar_main_mission|gz launch .*websocket|arducopter --model JSON|lib/nidar_autonomy/(radio_command_node|command_node|heartbeat_node)|missions/(hover|motor_test|main_mission)/mission\.py|cartographer_(node|occupancy_grid_node)|socat .*nidar_radio|static_transform_publisher.*laser|odom_restamp'
+OURS='vision_pose_bridge_node|gz sim.*nidar_main_mission|gz launch .*websocket|arducopter --model JSON|lib/nidar_autonomy/(radio_command_node|command_node|heartbeat_node)|missions/(hover|motor_test|main_mission)/mission\.py|cartographer_(node|occupancy_grid_node)|socat .*nidar_radio|static_transform_publisher.*laser|odom_restamp'
 if pgrep -f "$OURS" >/dev/null; then
   say "STOP: parts of an earlier sim (or the drone stack) are still running:"
   pgrep -af "$OURS" | sed 's/^/    /'
@@ -121,9 +128,18 @@ say "Gazebo up: maze + drone at the entry, LiDAR on /scan"
 run gz_websocket gz launch "$NIDAR_DIR/sim/launch/websocket.gzlaunch"
 
 # -- ArduCopter SITL (JSON link to the ArduPilotPlugin in the drone model) -------------------
-mkdir -p "$SIM_HOME/sitl"
+SITL_DIR="$SIM_HOME/sitl"
 DEFAULTS="$ARDUPILOT/Tools/autotest/default_params/copter.parm,$ARDUPILOT/Tools/autotest/default_params/gazebo-iris.parm,$NIDAR_DIR/sim/params/nidar_sitl.parm"
-( cd "$SIM_HOME/sitl" && exec "$ARDUPILOT/build/sitl/bin/arducopter" --model JSON --speedup 1 -I0 \
+if $EKF_SLAM; then
+  # overlay last (wins); its own eeprom dir so the modes never leak params into each other
+  DEFAULTS="$DEFAULTS,$NIDAR_DIR/sim/params/nidar_sitl_ekfslam.parm"
+  SITL_DIR="$SIM_HOME/sitl_ekfslam"
+  say "EKF: SLAM mode -- Cartographer pose -> /mavros/vision_pose/pose -> EKF3 ExternalNav (POSXY/YAW 6, flow velocity)"
+else
+  say "EKF: flow mode (default) -- optical flow velocity, no external position"
+fi
+mkdir -p "$SITL_DIR"
+( cd "$SITL_DIR" && exec "$ARDUPILOT/build/sitl/bin/arducopter" --model JSON --speedup 1 -I0 \
     --home "$HOME_LOC" --defaults "$DEFAULTS" ) >"$LOG_DIR/sitl.log" 2>&1 &
 PIDS+=($!)
 say "started sitl (pid $!, log $LOG_DIR/sitl.log)"
@@ -170,6 +186,11 @@ else
 fi
 run cartographer_grid ros2 run cartographer_ros cartographer_occupancy_grid_node \
   -resolution 0.1 -publish_period_sec 1.0 --ros-args -p use_sim_time:=true
+
+if $EKF_SLAM; then
+  # before the mission: with EK3_SRC1_YAW 6 the EKF has no heading (no home, no arming) until this runs
+  run vision_pose_bridge ros2 run nidar_autonomy vision_pose_bridge_node --ros-args -p use_sim_time:=true
+fi
 
 # -- the "radio": a pseudo serial port for the Jetson node, TCP for the GCS ----------------
 ( while true; do

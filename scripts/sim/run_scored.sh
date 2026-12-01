@@ -19,6 +19,7 @@
 #   options: --settle S (default 60)  --timeout S (default 4500)  --keep (leave the sim running)
 #            --explore grid|frontier: sent in the START (the GCS dropdown's explore_mode);
 #            without it the mission flies NIDAR_EXPLORE (else frontier), as before
+#            --ekf-slam: OPTIONAL EKF-SLAM mode (start_sim.sh --ekf-slam; same as NIDAR_EKF_SLAM=1)
 set -uo pipefail
 [ "$(id -u)" -eq 0 ] && { echo "ERROR: run as your normal user, not with sudo." >&2; exit 1; }
 
@@ -31,6 +32,8 @@ TIMEOUT_S=4500  # WALL seconds: Gazebo in WSL runs at ~0.6x real time (a 740 s f
 GCS_URL=""
 KEEP=false
 EXPLORE=""
+EKF_SLAM=false
+[ "${NIDAR_EKF_SLAM:-0}" = 1 ] && EKF_SLAM=true
 while [ $# -gt 0 ]; do
   case "$1" in
     --world) WORLD="$2"; shift 2 ;;
@@ -39,6 +42,7 @@ while [ $# -gt 0 ]; do
     --external-gcs) GCS_URL="$2"; shift 2 ;;
     --keep) KEEP=true; shift ;;
     --explore) EXPLORE="$2"; shift 2 ;;
+    --ekf-slam) EKF_SLAM=true; shift ;;
     *) echo "unknown option: $1"; exit 1 ;;
   esac
 done
@@ -48,6 +52,9 @@ case "$EXPLORE" in ""|grid|frontier) ;; *) echo "unknown explore mode: $EXPLORE 
 EFFECTIVE_EXPLORE="${EXPLORE:-${NIDAR_EXPLORE:-frontier}}"
 START_BODY='{"mission":"main_mission_sim"}'
 [ -n "$EXPLORE" ] && START_BODY="{\"mission\":\"main_mission_sim\",\"explore_mode\":\"$EXPLORE\"}"
+
+EKF_MODE=flow; SIM_FLAGS=()
+$EKF_SLAM && { EKF_MODE=slam; SIM_FLAGS=(--ekf-slam); }
 
 RUN_DIR="$SIM_HOME/runs/$(date +%Y%m%d_%H%M%S)-$WORLD"
 mkdir -p "$RUN_DIR"
@@ -64,7 +71,7 @@ stop_all() {
     [ -n "$SIM_PID" ] && kill -INT -- "-$SIM_PID" 2>/dev/null
     sleep 5
     [ -n "$SIM_PID" ] && kill -KILL -- "-$SIM_PID" 2>/dev/null
-    pkill -INT -f 'gz sim.*nidar_main_mission|gz launch .*websocket|arducopter --model JSON|lib/nidar_autonomy/(radio_command_node|command_node|heartbeat_node)|missions/(hover|motor_test|main_mission)/mission\.py|cartographer_(node|occupancy_grid_node)|socat .*nidar_radio|mavros_node|parameter_bridge|static_transform_publisher.*laser|odom_restamp' 2>/dev/null
+    pkill -INT -f 'gz sim.*nidar_main_mission|gz launch .*websocket|arducopter --model JSON|lib/nidar_autonomy/(radio_command_node|command_node|heartbeat_node)|missions/(hover|motor_test|main_mission)/mission\.py|cartographer_(node|occupancy_grid_node)|socat .*nidar_radio|mavros_node|parameter_bridge|static_transform_publisher.*laser|odom_restamp|vision_pose_bridge_node' 2>/dev/null
     sleep 3
     pkill -KILL -f 'gz sim.*nidar_main_mission|arducopter --model JSON|socat .*nidar_radio' 2>/dev/null
     rm -f /tmp/nidar_radio
@@ -85,9 +92,9 @@ commit_id() {
   id=$(git --git-dir="$gd" rev-parse --short HEAD 2>/dev/null) \
     && echo "$id ($(git --git-dir="$gd" rev-parse --abbrev-ref HEAD 2>/dev/null))"
 }
-say "world=$WORLD  explore=$EFFECTIVE_EXPLORE  commit=$(commit_id)  run dir=$RUN_DIR$([ -n "$EXPLORE" ] && echo "  (explore from --explore, sent in START)")"
+say "world=$WORLD  explore=$EFFECTIVE_EXPLORE  ekf=$EKF_MODE  commit=$(commit_id)  run dir=$RUN_DIR$([ -n "$EXPLORE" ] && echo "  (explore from --explore, sent in START)")"
 before=$(ls -d "$NIDAR_DIR"/logs/sim_* 2>/dev/null | sort | tail -1)
-setsid "$NIDAR_DIR/scripts/sim/start_sim.sh" --world "$WORLD" >"$RUN_DIR/start_sim.out" 2>&1 &
+setsid "$NIDAR_DIR/scripts/sim/start_sim.sh" --world "$WORLD" "${SIM_FLAGS[@]}" >"$RUN_DIR/start_sim.out" 2>&1 &
 SIM_PID=$!
 ready=false
 for _ in $(seq 1 120); do   # up to 10 min (the first start of a world builds it)

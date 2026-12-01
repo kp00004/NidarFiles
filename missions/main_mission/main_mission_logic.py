@@ -223,6 +223,12 @@ class MainConfig:
     low_battery_v: Optional[float] = None  # in flight -> return
     critical_battery_v: Optional[float] = None  # in flight -> land now
     battery_stale_s: float = 5.0
+    # where the Pixhawk EKF's horizontal position comes from: "flow" (default,
+    # optical flow only) or "slam" (optional EKF-SLAM mode, NIDAR_EKF_SLAM=1:
+    # Cartographer's pose fed in as ExternalNav, so map -> local ~ identity).
+    # Reported only (idle line, status, frames log); the transform + grid snap
+    # run the same in both modes.
+    ekf_source: str = "flow"
     explore: ExploreConfig = field(default_factory=ExploreConfig)
     follow: FollowConfig = field(default_factory=FollowConfig)
 
@@ -346,7 +352,7 @@ class MainMission:
         self.mission_id = mission_id
         self.state = IDLE
         # the GCS reads the default explore mode from this line (Mission Control dropdown)
-        self.detail = f"waiting for START (default explore: {config.explore.explore_mode})"
+        self.detail = f"waiting for START (default explore: {config.explore.explore_mode}, ekf: {config.ekf_source})"
         self._outcome = COMPLETE
         self._snap: Optional[VehicleSnapshot] = None
         self._seen = Perception()
@@ -589,7 +595,19 @@ class MainMission:
             "armed": None if snap is None else snap.armed,
             "flight_mode": None if snap is None else snap.mode,
             "execution_mode": "real",
+            "ekf_source": self.config.ekf_source,
         }
+
+    def frames_line(self) -> str:
+        """The fitted map -> local transform in words (EKF-SLAM mode: should
+        sit near identity -- yaw ~0, offset ~0, scale ~1 -- if the EKF and the
+        map share one frame)."""
+        tr = self._transform
+        if not tr.initialized:
+            return f"ekf={self.config.ekf_source} frames: map->local not fitted yet"
+        return (f"ekf={self.config.ekf_source} frames: map->local yaw {math.degrees(tr.yaw):+.1f} deg, "
+                f"offset ({tr.x:+.2f}, {tr.y:+.2f}) m = {math.hypot(tr.x, tr.y):.2f} m, scale {tr.scale:.3f} "
+                f"({tr.fits} fits), grid-snap drift ({self._drift[0]:+.2f}, {self._drift[1]:+.2f}) m")
 
     # -- internals: flight phases ------------------------------------------------
 

@@ -44,11 +44,13 @@ FCU_STATUSTEXT_TOPIC = "/mavros/statustext/recv"
 FCU_RAW_MAVLINK_TOPIC = "/uas1/mavlink_source"
 SCAN_TOPIC = "/scan"
 
-# Localization: a future SLAM pipeline's pose estimate, fed back to the FCU's
-# EKF as an external vision position estimate (AUTONOMY_ROADMAP.md Phase 4).
-# Not yet published by anything in this repo -- see vision_pose_bridge_node.py
-# migration status in the migration report.
+# Localization: Cartographer's pose fed to the FCU's EKF as an external
+# vision position estimate (ExternalNav). Published ONLY in the optional
+# EKF-SLAM mode (NIDAR_EKF_SLAM=1 / --ekf-slam) by vision_pose_bridge_node;
+# the default flow-only EKF never sees it. Its health (JSON std_msgs/String,
+# 1 Hz: state ok/slewing/stale, jumps, offset) on the status topic.
 VISION_POSE_TOPIC = "/mavros/vision_pose/pose"
+VISION_POSE_BRIDGE_STATUS_TOPIC = "/vision_pose_bridge/status"
 SLAM_OK_TOPIC = "/slam_ok"
 
 # Mapping (nav_msgs/OccupancyGrid, native topics -- not duplicated into the

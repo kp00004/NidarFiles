@@ -1,0 +1,54 @@
+# OPTIONAL EKF-SLAM mode overlay (NIDAR_EKF_SLAM=1 / start_sim.sh --ekf-slam):
+# loaded AFTER nidar_sitl.parm, so only what differs is here. Without the
+# flag this file is not loaded and the sim is exactly the flow-only setup.
+#
+# Cartographer's pose (vision_pose_bridge_node -> /mavros/vision_pose/pose ->
+# VISION_POSITION_ESTIMATE) becomes the EKF's horizontal position AND heading,
+# so the FCU's local frame is the SLAM map frame (the mission's map->local
+# transform should settle at ~identity). Optical flow stays on for velocity.
+# The same values for the real Pixhawk: flight_params.py --ekf-slam
+# (nidar_autonomy/flight_param_check.py, ekf_slam rules).
+
+# ExternalNav over MAVLink (VISION_POSITION_ESTIMATE from MAVROS)
+VISO_TYPE 1
+VISO_ORIENT 0
+# the pose is the LiDAR's: its position relative to the IMU, FRD metres
+# (sim: lidar_link 0.12 m above the model origin, make_sim_world.py)
+VISO_POS_X 0
+VISO_POS_Y 0
+VISO_POS_Z -0.12
+# SLAM latency beyond the pose's own timestamp (scan integration + matching;
+# Cartographer extrapolates its TF to "now"). Tune from the logs (XKF/VISP).
+VISO_DELAY_MS 50
+# position / heading noise the EKF assumes for the SLAM pose (defaults 0.2 m,
+# 0.2 rad): scan matching in a 1 m grid maze is good to a few cm / ~1 deg
+# locally, its drift is slow -- 0.1 m keeps flow in the mix
+VISO_POS_M_NSE 0.1
+VISO_YAW_M_NSE 0.1
+
+# source set 1: position + heading from SLAM, velocity still from optical flow
+#   POSXY 6  ExternalNav position -- the point of the mode
+#   VELXY 5  flow, NOT 6: VISION_POSITION_ESTIMATE carries no velocity (6 would
+#            need ODOMETRY / VISION_SPEED_ESTIMATE), and flow velocity is what
+#            keeps the EKF sane if SLAM goes stale (it dead-reckons exactly as
+#            the default mode does)
+#   YAW   6  ExternalNav heading: VISO_TYPE 1 does not rotate the SLAM frame to
+#            the compass, so with compass yaw the EKF would see the SLAM
+#            position in a frame rotated by (compass - SLAM start heading) and
+#            fight the flow velocity. Indoors the compass is the weaker sensor
+#            anyway. Height stays baro + rangefinder (2D SLAM has no z).
+EK3_SRC1_POSXY 6
+EK3_SRC1_VELXY 5
+EK3_SRC1_POSZ 1
+EK3_SRC1_VELZ 0
+EK3_SRC1_YAW 6
+# source set 2 = the default flow-only setup (RC aux switch 90 "EKF Pos
+# Source", or MAV_CMD_SET_EKF_SOURCE_SET 2 -- vision_pose_bridge_node
+# fallback_source:=true sends it when SLAM goes stale)
+EK3_SRC2_POSXY 0
+EK3_SRC2_VELXY 5
+EK3_SRC2_POSZ 1
+EK3_SRC2_VELZ 0
+EK3_SRC2_YAW 1
+# no velocity blending across sources
+EK3_SRC_OPTIONS 0

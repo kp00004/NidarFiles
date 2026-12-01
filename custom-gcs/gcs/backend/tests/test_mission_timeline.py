@@ -272,3 +272,21 @@ class TestExploreModeChoice:
         snap = client.mission_timeline()
         assert snap["jetson_explore_default"] == "grid" and snap["events"] == []
 
+
+
+class TestEkfSource:
+    """Optional EKF-SLAM mode: the Jetson's idle line names the EKF source."""
+
+    def test_ekf_source_from_the_idle_line(self):
+        client = RadioTelemetryClient(clock=Clock())
+        text = b"waiting for START (default explore: grid, ekf: slam)"  # > 50: two STATUSTEXT chunks
+        _feed(client, jetson_heartbeat(0, SIM),
+              (JETSON, JETSON.statustext_encode(6, text[:50], 7, 0)),
+              (JETSON, JETSON.statustext_encode(6, text[50:], 7, 1)))
+        snap = client.mission_timeline()
+        assert snap["ekf_source"] == "slam" and snap["jetson_explore_default"] == "grid"
+
+    def test_older_jetson_line_leaves_it_unknown(self):
+        client = RadioTelemetryClient(clock=Clock())
+        _feed(client, jetson_heartbeat(0, SIM), detail("waiting for START (default explore: grid)"))
+        assert client.mission_timeline()["ekf_source"] is None

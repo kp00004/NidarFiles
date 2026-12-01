@@ -150,6 +150,11 @@ MAP_FRAME = "map"
 # live scan against the arena's 1 m grid; the way home flies to the real
 # entry. NIDAR_GRID_SNAP=0 turns it off.
 GRID_SNAP = os.environ.get("NIDAR_GRID_SNAP", "1") != "0"
+# Optional EKF-SLAM mode (start_sim.sh / start_jetson.sh --ekf-slam): the SLAM
+# pose is fed into the Pixhawk EKF by vision_pose_bridge_node; here only
+# reported + the fitted map->local transform logged (should be ~identity).
+EKF_SOURCE = "slam" if os.environ.get("NIDAR_EKF_SLAM", "0") == "1" else "flow"
+FRAMES_LOG_PERIOD_S = 10.0
 GRID_SNAP_ALIGN_PERIOD_S = 3.0  # arena alignment + sticky arena grid refit from /map (worker thread)
 GRID_SNAP_SCAN_PERIOD_S = 0.2  # scans used at most this often
 
@@ -178,7 +183,7 @@ class MainMissionNode(Node):
         super().__init__(f"{self._mission_id}_mission")
         # explore mode: the START's choice (GCS dropdown, radio param5) >
         # NIDAR_EXPLORE / --explore (explore_mode here) > frontier
-        self._base_config = CONFIG_SIM if sim else CONFIG
+        self._base_config = dataclasses.replace(CONFIG_SIM if sim else CONFIG, ekf_source=EKF_SOURCE)
         self._default_explore = explore_mode
         self._start_explore = None  # explore_mode of the latest mission selection
         self._config = with_explore_mode(self._base_config, explore_mode)
@@ -226,7 +231,7 @@ class MainMissionNode(Node):
 
         kind = "SIM (ArduPilot SITL)" if sim else "REAL FLIGHT"
         self.get_logger().warning(
-            f"[{_now()}] {self._mission_id} ready ({kind}): takeoff {self._config.takeoff_altitude_m} m, "
+            f"[{_now()}] {self._mission_id} ready ({kind}, ekf={EKF_SOURCE}): takeoff {self._config.takeoff_altitude_m} m, "
             f"flight limit {self._config.flight_limit_s} s (dynamic turn-back), explore budget {self._config.explore_budget_s} s; waiting for radio START"
         )
 
@@ -373,6 +378,16 @@ class MainMissionNode(Node):
             self._run(self._mission.tick(self._mission_now(), snap, seen))
             if self._sim:
                 self._debug_line(snap, seen)
+            if EKF_SOURCE == "slam":
+                self._frames_log()
+
+    def _frames_log(self) -> None:
+        """EKF-SLAM mode: every 10 s, how well the FCU frame and the map agree."""
+        now = self._mission_now()
+        if now - getattr(self, "_frames_last", -1e9) < FRAMES_LOG_PERIOD_S:
+            return
+        self._frames_last = now
+        self.get_logger().info(f"[{_now()}] {self._mission.frames_line()}")
 
     def _debug_line(self, snap, seen) -> None:
         """Sim only, 2 Hz: what the mission believes (SLAM pose, FCU local

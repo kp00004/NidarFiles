@@ -33,6 +33,7 @@ setup(
             "simulation_node = nidar_autonomy.simulation_node:main",
             "radio_command_node = nidar_autonomy.radio_command_node:main",
             "lidar_node = nidar_autonomy.lidar_node:main",
+            "vision_pose_bridge_node = nidar_autonomy.vision_pose_bridge_node:main",
         ],
     },
 )

@@ -457,6 +457,8 @@ export interface TimelineResponse {
   turn_reason: string | null;
   explore_mode: string | null;
   jetson_explore_default?: string | null;
+  // the Jetson's EKF source: "flow" (default) / "slam" (optional EKF-SLAM mode)
+  ekf_source?: "flow" | "slam" | null;
   return_source: string | null;
   phases: TimelinePhase[];
   events: TimelineEvent[];

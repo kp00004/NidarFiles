@@ -74,6 +74,8 @@ _GOAL = re.compile(
 _NO_FRONTIER = re.compile(r"^no reachable frontier \((\d+)/(\d+)\)")
 _CELL_SHIFT = re.compile(r"scan fits the arena grid \(([-\d]+), ([-\d]+)\) cell")
 _DEFAULT_EXPLORE = re.compile(r"default explore: (\w+)")
+# the Jetson's EKF source (idle line "..., ekf: flow|slam)"; optional EKF-SLAM mode)
+_EKF_SOURCE = re.compile(r"\bekf: (flow|slam)\b")
 _EXPLORE_MODE = re.compile(r"exploring \((\w+) mode\)")
 
 _FAILSAFE_WORDS = ("lost", "fail", "abort", "kill", "pilot", "failsafe", "landing where it is", "disarm")
@@ -179,6 +181,7 @@ class MissionTimeline:
         self._detail: Optional[str] = None
         self._fcu: Optional[tuple] = None  # (armed, mode)
         self._jetson_explore_default: Optional[str] = None  # from its idle line
+        self._ekf_source: Optional[str] = None  # "flow" / "slam", from its idle line
         self._state_at = float("-inf")
         self._clear(None)
 
@@ -275,6 +278,9 @@ class MissionTimeline:
         default = _DEFAULT_EXPLORE.search(text)
         if default:
             self._jetson_explore_default = default.group(1)
+        ekf = _EKF_SOURCE.search(text)
+        if ekf:
+            self._ekf_source = ekf.group(1)
         info = classify_detail(text)
         if info is None or self._started_at is None:
             return
@@ -386,6 +392,7 @@ class MissionTimeline:
             "turn_reason": self._turn_reason,
             "explore_mode": self._explore_mode,
             "jetson_explore_default": self._jetson_explore_default,
+            "ekf_source": self._ekf_source,
             "return_source": self._return_source,
             "phases": [dict(p) for p in self._phases],
             "events": [{k: v for k, v in e.items() if k != "key"} for e in self._events],

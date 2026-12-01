@@ -49,16 +49,11 @@ class RigidTransform2D:
     Note: this class only ever *estimates and applies* a frame transform for
     telemetry/planning purposes -- it never itself issues a flight command.
 
-    NOT YET WIRED TO A CALLER (2026-09-09, NIDAR Autonomy Migration): this
-    class is migrated and tested, but its intended consumer --
-    `vision_pose_bridge_node.py` (SLAM pose -> FCU EKF input) -- was
-    deliberately deferred this session (see
-    CHECKPOINT/CURRENT_STATE.md §24's migration matrix: it feeds the FCU's
-    EKF, a step closer to flight-relevant than pure telemetry, and was
-    scoped out rather than rushed). Wire this class in when that node is
-    built, or when `frontier_explorer_node.py`/`coverage_tracker_node.py`
-    need to reconcile a second pose source -- do not read its absence of a
-    current caller as dead code.
+    Not used by vision_pose_bridge_node (built 2026-12-01 for the optional
+    EKF-SLAM mode): with the SLAM pose fed INTO the EKF the two frames are
+    the same, so the bridge needs no transform; the mission keeps its own
+    SimilarityTransform2D (main_mission_logic.py) as a cross-check. Kept
+    (tested) for any node that must reconcile a second pose source.
     """
 
     def __init__(self, smoothing: float = 0.05) -> None:

@@ -11,6 +11,11 @@ Needs the Jetson stack running (MAVROS connected). Run in a second terminal:
     ~/NidarFiles/scripts/jetson/flight_params.py                # check only (no RC)
     ~/NidarFiles/scripts/jetson/flight_params.py --apply        # set what is missing (disarmed only)
     ~/NidarFiles/scripts/jetson/flight_params.py --rc --apply   # same, with an RC safety pilot
+    ~/NidarFiles/scripts/jetson/flight_params.py --ekf-slam     # OPTIONAL EKF-SLAM mode (SLAM pose -> EKF)
+
+Back to the default flow-only EKF after --ekf-slam: set EK3_SRC1_POSXY 0,
+EK3_SRC1_YAW 1, VISO_TYPE 0 (Mission Planner) and reboot; the plain check
+then shows ALL OK again.
 
 --apply refuses while the vehicle is armed or its state is unknown, sets
 only the "FIX" items, reads them back, and prints the result. Some
@@ -107,6 +112,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--apply", action="store_true", help="set the FIX items (vehicle must be disarmed)")
     parser.add_argument("--rc", action="store_true", help="an RC safety pilot is on board (RC failsafe, mode switch)")
+    parser.add_argument("--ekf-slam", action="store_true",
+                        help="OPTIONAL EKF-SLAM mode: SLAM pose as the EKF's position/heading (start_jetson.sh --ekf-slam)")
     args = parser.parse_args()
 
     rclpy.init()
@@ -117,12 +124,12 @@ def main() -> int:
             print("STOP: MAVROS is not connected to the Pixhawk -- start start_jetson.sh first.")
             return 2
         sysid = tool.mavros_system_id()
-        wanted = names(sysid, args.rc)
+        wanted = names(sysid, args.rc, args.ekf_slam)
         values = tool.read(wanted)
         if not values:
             print("STOP: could not read parameters from MAVROS (/mavros/param) -- is the parameter list loaded yet?")
             return 2
-        results = evaluate({n: v for n, (v, _) in values.items()}, sysid, args.rc)
+        results = evaluate({n: v for n, (v, _) in values.items()}, sysid, args.rc, args.ekf_slam)
         print(f"MAVROS system_id = {sysid} (the Pixhawk's SYSID_MYGCS must match)\n")
         print(report(results, args.rc))
 
@@ -140,7 +147,7 @@ def main() -> int:
             print(f"  {r.name}: {r.value:g} -> {r.fix:g}  {outcome}")
         print("\nRe-reading:\n")
         values = tool.read(wanted)
-        results = evaluate({n: v for n, (v, _) in values.items()}, sysid, args.rc)
+        results = evaluate({n: v for n, (v, _) in values.items()}, sysid, args.rc, args.ekf_slam)
         print(report(results, args.rc))
         print("\nReboot the Pixhawk now so every change takes effect, then run this check again.")
         return 0 if all(r.ok for r in results) else 1

@@ -65,7 +65,41 @@ def _equal(a: float, b: float) -> bool:
     return abs(a - b) < 1e-3
 
 
-def rules(mavros_system_id: int, rc: bool = False) -> List[Rule]:
+def rules(mavros_system_id: int, rc: bool = False, ekf_slam: bool = False) -> List[Rule]:
+    base = _base_rules(mavros_system_id, rc)
+    if not ekf_slam:
+        return base
+    # EKF-SLAM mode replaces the flow-only EKF source rules (same values as
+    # sim/params/nidar_sitl_ekfslam.parm)
+    slam = _ekf_slam_rules()
+    replaced = {r.name for r in slam}
+    return [r for r in base if r.name not in replaced] + slam
+
+
+def _ekf_slam_rules() -> List[Rule]:
+    """Optional EKF-SLAM mode (NIDAR_EKF_SLAM=1 / --ekf-slam): Cartographer's
+    pose into EKF3 as ExternalNav (vision_pose_bridge_node). Source set 2 =
+    the default flow-only set, for an RC/MAV_CMD source switch back."""
+    return [
+        Rule("VISO_TYPE", "ExternalNav over MAVLink (vision_pose_bridge_node)", 1.0),
+        Rule("VISO_DELAY_MS", "SLAM pose lag beyond its timestamp", ok=lambda v: 10 <= v <= 150,
+             expected_text="10-150", fix_from=lambda v: 50.0),
+        Rule("VISO_POS_X", "LiDAR position vs the Pixhawk, forward m (measure!)", ok=lambda v: abs(v) <= 0.3,
+             expected_text="measured"),
+        Rule("VISO_POS_Y", "LiDAR position vs the Pixhawk, right m (measure!)", ok=lambda v: abs(v) <= 0.3,
+             expected_text="measured"),
+        Rule("VISO_POS_Z", "LiDAR position vs the Pixhawk, down m (above = negative)", ok=lambda v: abs(v) <= 0.3,
+             expected_text="measured"),
+        Rule("EK3_SRC1_POSXY", "horizontal position from SLAM (ExternalNav)", 6.0),
+        Rule("EK3_SRC1_VELXY", "horizontal velocity still from optical flow", 5.0),
+        Rule("EK3_SRC1_YAW", "heading from SLAM (ExternalNav): same frame as the map", 6.0),
+        Rule("EK3_SRC2_POSXY", "source set 2 = flow-only fallback: no position", 0.0),
+        Rule("EK3_SRC2_VELXY", "source set 2: velocity from optical flow", 5.0),
+        Rule("EK3_SRC2_YAW", "source set 2: heading from compass", 1.0),
+    ]
+
+
+def _base_rules(mavros_system_id: int, rc: bool = False) -> List[Rule]:
     return [
         # -- Jetson-loss failsafe --
         Rule("SYSID_MYGCS", "Pixhawk treats the Jetson (MAVROS) as its ground station", float(mavros_system_id)),
@@ -121,13 +155,14 @@ def _rc_rules() -> List[Rule]:
     ]
 
 
-def names(mavros_system_id: int = 1, rc: bool = False) -> List[str]:
-    return [r.name for r in rules(mavros_system_id, rc)]
+def names(mavros_system_id: int = 1, rc: bool = False, ekf_slam: bool = False) -> List[str]:
+    return [r.name for r in rules(mavros_system_id, rc, ekf_slam)]
 
 
-def evaluate(values: Mapping[str, Optional[float]], mavros_system_id: int, rc: bool = False) -> List[Result]:
+def evaluate(values: Mapping[str, Optional[float]], mavros_system_id: int, rc: bool = False,
+             ekf_slam: bool = False) -> List[Result]:
     results = []
-    for rule in rules(mavros_system_id, rc):
+    for rule in rules(mavros_system_id, rc, ekf_slam):
         value = values.get(rule.name)
         if rule.target is not None:
             expected = f"{rule.target:g}"

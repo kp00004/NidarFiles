@@ -746,7 +746,19 @@ class TestExploreModeChoice:
         assert explore_mode_for_start("spiral", "frontier") == "frontier"  # unknown: the default
 
     def test_idle_line_tells_the_gcs_the_default(self):
-        assert MainMission(CFG).detail == "waiting for START (default explore: frontier)"
+        assert MainMission(CFG).detail == "waiting for START (default explore: frontier, ekf: flow)"
+
+    def test_ekf_source_is_reported(self):
+        m = MainMission(replace(CFG, ekf_source="slam"))
+        assert m.detail.endswith("ekf: slam)") and m.status(0.0)["ekf_source"] == "slam"
+        assert MainMission(CFG).status(0.0)["ekf_source"] == "flow"
+        assert "not fitted yet" in m.frames_line() and m.frames_line().startswith("ekf=slam")
+
+    def test_frames_line_shows_the_fitted_transform(self):
+        m = MainMission(replace(CFG, ekf_source="slam"))
+        m._transform.update(0.0, 1.0, 2.0, 0.0, 1.0, 2.0, 0.0)  # identical frames
+        line = m.frames_line()
+        assert "yaw +0.0 deg" in line and "= 0.00 m" in line and "scale 1.000" in line
 
     def test_start_flies_the_given_config_and_keeps_it_for_the_run(self):
         m = MainMission(CFG)

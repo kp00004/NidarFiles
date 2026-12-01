@@ -33,6 +33,11 @@
 #                                parameters (bench only; refused while armed)
 #   start_jetson.sh --dry-run    radio node ACKs and logs but publishes nothing;
 #                                nothing can arm. Use for the first radio test.
+#   start_jetson.sh --ekf-slam   OPTIONAL EKF-SLAM mode (or NIDAR_EKF_SLAM=1): Cartographer's
+#                                pose -> /mavros/vision_pose/pose -> the Pixhawk EKF
+#                                (vision_pose_bridge_node). The Pixhawk needs the matching
+#                                params first: flight_params.py --ekf-slam --apply, reboot.
+#                                Off by default (flow-only EKF as before).
 # Options combine, e.g. --dry-run --no-map. (--lidar / --map are still
 # accepted; they are the default now.)
 #
@@ -83,18 +88,22 @@ SETUP=false
 LIDAR=true
 NO_FCU=false
 MAP=true
+EKF_SLAM=false
+[ "${NIDAR_EKF_SLAM:-0}" = 1 ] && EKF_SLAM=true
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=true ;;
+    --ekf-slam) EKF_SLAM=true ;;
     --setup) SETUP=true ;;
     --no-fcu) NO_FCU=true ;;
     --no-map) MAP=false ;;
     --no-lidar) LIDAR=false ;;
     --lidar|--map) ;;  # on by default now
-    *) echo "unknown option: $arg (use --dry-run, --setup, --no-fcu, --no-map, --no-lidar)"; exit 1 ;;
+    *) echo "unknown option: $arg (use --dry-run, --setup, --no-fcu, --no-map, --no-lidar, --ekf-slam)"; exit 1 ;;
   esac
 done
 $LIDAR || MAP=false  # the map is built from the LiDAR
+if $EKF_SLAM; then export NIDAR_EKF_SLAM=1; else export NIDAR_EKF_SLAM=0; fi  # main mission logs/reports it
 
 LOG_DIR="$NIDAR_DIR/logs/$(date +%Y%m%d_%H%M%S)"
 mkdir -p "$LOG_DIR"
@@ -186,7 +195,7 @@ fi
 # Leftovers hold the radio/LiDAR ports (the probe then reports "no RPLIDAR
 # answered") and a second radio_command_node would fight over the radio.
 # MAVROS is not in this list: it is reused on purpose.
-OURS='lib/nidar_autonomy/(radio_command_node|lidar_node|command_node|heartbeat_node)|missions/(hover|motor_test|main_mission)/mission\.py|cartographer_(node|occupancy_grid_node)|static_transform_publisher.*laser'
+OURS='lib/nidar_autonomy/(radio_command_node|lidar_node|command_node|heartbeat_node|vision_pose_bridge_node)|missions/(hover|motor_test|main_mission)/mission\.py|cartographer_(node|occupancy_grid_node)|static_transform_publisher.*laser'
 if pgrep -f "$OURS" >/dev/null; then
   say "STOP: parts of an earlier stack are still running:"
   pgrep -af "$OURS" | sed 's/^/    /'
@@ -302,6 +311,17 @@ elif $MAP; then
   fi
 fi
 
+if $EKF_SLAM; then
+  if $MAP && ! $NO_FCU; then
+    run vision_pose_bridge ros2 run nidar_autonomy vision_pose_bridge_node
+    say "EKF: SLAM mode -- SLAM pose -> /mavros/vision_pose/pose (Pixhawk needs flight_params.py --ekf-slam)"
+  else
+    say "WARNING: --ekf-slam needs the map and the Pixhawk -- bridge NOT started (EKF gets no SLAM pose)"
+  fi
+else
+  say "EKF: flow mode (default)"
+fi
+
 say "-------------------------------------------------------------------"
 if $SETUP; then
   say "SETUP: the GCS Setup page may WRITE Pixhawk parameters (refused while armed)."
@@ -318,6 +338,7 @@ say "-------------------------------------------------------------------"
 LOGS=("$LOG_DIR/radio_command_node.log" "$LOG_DIR/hover_mission.log" "$LOG_DIR/motor_test_mission.log" "$LOG_DIR/main_mission.log")
 $LIDAR && LOGS+=("$LOG_DIR/lidar_node.log")
 $MAP && LOGS+=("$LOG_DIR/cartographer.log")
+[ -f "$LOG_DIR/vision_pose_bridge.log" ] && LOGS+=("$LOG_DIR/vision_pose_bridge.log")
 tail -n +1 -F "${LOGS[@]}" &
 PIDS+=($!)
 wait

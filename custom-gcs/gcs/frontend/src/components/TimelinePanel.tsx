@@ -96,6 +96,7 @@ export default function TimelinePanel() {
             {data.label}
             {data.mission ? ` · ${data.mission}` : ""}
             {data.explore_mode ? ` · ${data.explore_mode} explore` : ""}
+            {data.ekf_source ? ` · EKF ${data.ekf_source === "slam" ? "SLAM" : "flow"}` : ""}
             {data.return_source ? ` · home via ${data.return_source}` : ""}
             {data.joined_mid_run ? " · GCS joined mid-run" : ""}
           </div>

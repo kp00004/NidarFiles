@@ -59,6 +59,11 @@ describe("TimelinePanel", () => {
     expect(screen.getAllByTestId("tl-segment")).toHaveLength(3);
   });
 
+  it("shows the EKF source next to the explore mode (EKF-SLAM mode)", async () => {
+    await renderWith({ ...RUN, ekf_source: "slam" });
+    expect(screen.getByText(/grid explore · EKF SLAM/)).toBeInTheDocument();
+  });
+
   it("lists events newest first with stamps, colours and merged counts", async () => {
     await renderWith(RUN);
     const rows = screen.getAllByTestId("tl-event");
