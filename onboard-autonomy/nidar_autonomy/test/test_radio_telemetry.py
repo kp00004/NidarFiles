@@ -216,6 +216,19 @@ def test_hover_values_and_detail_from_mission_status():
     assert (MSG_ID_STATUSTEXT, JETSON_COMPONENT_ID) in ids
 
 
+def test_main_mission_clock_values_for_the_gcs_timeline(mav):
+    relay = _relay()
+    relay.update_mission_status(100.0, {
+        "state": "exploring", "detail": "exploring: goal (1.0, 2.0), 3.0 m, 4 frontier(s)",
+        "mission_elapsed_s": 123.4, "turnback_at_s": 610.5, "current_altitude_m": 1.0,
+    })
+    parser = mav.MAVLink(None)
+    msgs = [m for raw in relay.tick(100.0) for m in (parser.parse_buffer(raw) or [])]
+    named = {m.name: m.value for m in msgs if m.get_type() == "NAMED_VALUE_FLOAT"}
+    assert named["mm_elap"] == pytest.approx(123.4, abs=0.01)
+    assert named["mm_turn"] == pytest.approx(610.5, abs=0.01)
+
+
 def test_mission_detail_is_resent_periodically_and_on_change():
     relay = _relay()
     status = {"state": "idle", "detail": "waiting for START"}

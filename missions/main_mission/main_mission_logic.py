@@ -559,6 +559,9 @@ class MainMission:
                 round(now - self._explore_started, 1) if self._explore_started is not None and self.state == EXPLORING else None
             ),
             "explore_budget_s": self.config.explore_budget_s,
+            # GCS timeline: the mission second at which exploring will turn
+            # back on the current estimate (moves as the way home changes)
+            "turnback_at_s": self._turnback_at(),
             "frontier_count": self._explorer.frontier_count,
             "goal": None if self._explorer.goal is None else [round(v, 2) for v in self._explorer.goal],
             "distance_to_entry_m": to_entry,
@@ -581,7 +584,7 @@ class MainMission:
             self._entry = EntryPose(x - dx, y - dy, yaw)  # where it really is (drift ~0 this early)
             self.state = EXPLORING
             self._explore_started = now
-            self.detail = f"at {altitude:.2f} m -- entry recorded, exploring"
+            self.detail = f"at {altitude:.2f} m -- entry recorded, exploring ({self.config.explore.explore_mode} mode)"
             return self._speed_actions() + self._hold_here(snap)
         if now > self._climb_deadline:
             return self._land(now, "target altitude not reached in time -- landing", FAILED)
@@ -673,6 +676,7 @@ class MainMission:
                         self.detail = (
                             f"exploring: goal ({choice.goal[0]:.1f}, {choice.goal[1]:.1f}), "
                             f"{path_length(choice.path):.1f} m, {choice.frontier_count} frontier(s)"
+                            f"{self._goal_source()}"
                         )
             elif math.hypot(x - self._home()[0], y - self._home()[1]) > c.entry_tolerance_m:  # RETURNING: path home on the newest map
                 path = self._return_path(grid, seen.map_grid, (x, y))
@@ -1003,6 +1007,21 @@ class MainMission:
                 length = 2.0 * math.hypot(pose[0] - self._home()[0], pose[1] - self._home()[1])
             self._est_return_s = length / c.return_speed_mps + c.return_allowance_s
         return self._est_return_s
+
+    def _turnback_at(self) -> Optional[float]:
+        """Mission second (since START) at which _turnback_reason fires on
+        the latest return estimate; None when not exploring / no limit."""
+        c = self.config
+        if self.state != EXPLORING or c.flight_limit_s is None or self._est_return_s is None:
+            return None
+        return round(c.flight_limit_s - c.turnback_margin_s - c.turnback_factor * self._est_return_s, 1)
+
+    def _goal_source(self) -> str:
+        """', via grid' / ', via frontier' in grid mode (which explorer chose
+        the goal: the grid, or the frontier safety net); '' in frontier mode."""
+        if isinstance(self._explorer, GridThenFrontierExplorer):
+            return ", via grid" if self._explorer.active is self._explorer.grid else ", via frontier"
+        return ""
 
     def _turnback_reason(self, now: float, pose: Tuple[float, float], map_grid: dict) -> Optional[str]:
         c = self.config

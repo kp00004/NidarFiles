@@ -92,6 +92,14 @@ class TestFlight:
         m = airborne()
         assert m.status(3.0)["state"] == EXPLORING
         assert m.status(3.0)["distance_to_entry_m"] == 0.0
+        assert m.detail.endswith("exploring (frontier mode)")
+        assert m._goal_source() == ""  # frontier mode: one explorer, nothing to tell apart
+
+    def test_grid_mode_goal_lines_say_which_explorer_chose(self):
+        m = MainMission(replace(CFG, explore=replace(CFG.explore, explore_mode="grid")))
+        assert m._goal_source() == ", via grid"
+        m._explorer.active = m._explorer.frontier
+        assert m._goal_source() == ", via frontier"
 
     def test_goto_targets_cruise_altitude(self):
         m = airborne()
@@ -502,6 +510,17 @@ class TestTurnBack:
     def test_no_limit_no_turn_back(self):
         m = airborne(replace(self.CFG_T, flight_limit_s=None))
         assert m._turnback_reason(10000.0, (2.5, 0.0), ROOM) is None
+        assert m.status(10000.0)["turnback_at_s"] is None
+
+    def test_status_gives_the_predicted_turn_back_second_for_the_gcs_timeline(self):
+        m = airborne(self.CFG_T)
+        assert m.status(3.0)["turnback_at_s"] is None  # no return estimate yet
+        m._turnback_reason(300.0, (2.5, 0.0), ROOM)
+        # 400 - 50 - 1.5 * est(~15 s)
+        assert m.status(300.0)["turnback_at_s"] == pytest.approx(400.0 - 50.0 - 1.5 * m._est_return_s, abs=0.1)
+        assert m.status(300.0)["mission_elapsed_s"] == pytest.approx(300.0)
+        m.tick(335.0, flying(pos=(2.5, 0.0, 1.0)), seen(pose=(2.5, 0.0, 0.0)))
+        assert m.state == RETURNING and m.status(336.0)["turnback_at_s"] is None
 
 
 def _mission_py_config_values(name):

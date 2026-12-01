@@ -36,7 +36,9 @@ path). Sent by the Jetson, see radio_telemetry.py:
   from 1/191 (the Jetson itself)
     HEARTBEAT            mission state, as above
     STATUSTEXT           the hover mission's `detail` line, on change
-    NAMED_VALUE_FLOAT    hover progress: "hv_alt", "hv_tgt", "hv_dur", "hv_elap"
+    NAMED_VALUE_FLOAT    hover progress: "hv_alt", "hv_tgt", "hv_dur", "hv_elap";
+                         main mission clock (GCS timeline): "mm_elap" (s since
+                         START), "mm_turn" (predicted turn-back second)
     OBSTACLE_DISTANCE    LiDAR (RPLIDAR A2): 72 sectors x 5 deg, nearest
                          return in cm, clockwise from the nose (BODY_FRD);
                          only while lidar_node publishes /scan
@@ -230,6 +232,10 @@ HOVER_VALUE_NAMES = {
     "target_altitude_m": "hv_tgt",
     "duration_s": "hv_dur",
     "elapsed_hover_s": "hv_elap",
+    # main mission (GCS timeline): its own clock (sim seconds in Gazebo) and
+    # the second it expects to turn back -- only sent while the status has them
+    "mission_elapsed_s": "mm_elap",
+    "turnback_at_s": "mm_turn",
 }
 
 STATUSTEXT_CHUNK_LEN = 50
