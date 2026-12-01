@@ -73,19 +73,24 @@ from nidar_autonomy.topics import (  # noqa: E402
 # ---------------------------------------------------------------------------
 CONFIG = MainConfig(
     takeoff_altitude_m=1.0,
-    cruise_speed_mps=0.3,
+    # 0.2 m/s for the first real maze tests (hardware checklist Phase 4-5);
+    # back to 0.3 (and return_speed_mps 0.18) for full-size practice (Phase 6).
+    # The sim and maze_bench.py REAL_CONFIG were validated at 0.3.
+    cruise_speed_mps=0.2,
     # Dynamic turn-back (main_mission_logic.MainConfig: flight_limit_s ...):
     # be home by 15 min -- explore while time_left - 90 s > 1.5 x (A* path
     # home / 0.18 m/s + 30 s), time_left = 900 s - time since START. Past 15
     # min it only warns and keeps flying to the entry (never lands in place
     # for time). FLAG for kp: team estimate ~20 min battery (kp 2026-11-28),
     # so 15 min leaves ~5 min reserve -- confirm by hovering a full pack.
-    # return_speed_mps 0.18 = 0.6 x the 0.3 m/s cruise (the sim's return
-    # averaged 0.76 x cruise). The 14.5 V low-battery return and 14.0 V
-    # landing stay hard failsafes on top (critical battery DOES land in place).
+    # return_speed_mps = 0.6 x cruise (the sim's return averaged 0.76 x
+    # cruise): 0.12 at the 0.2 m/s test cruise (0.18 at 0.3). Too high a value
+    # turns back too late; lower only turns back earlier. The 14.5 V low-battery
+    # return and 14.0 V landing stay hard failsafes on top (critical battery
+    # DOES land in place).
     flight_limit_s=900.0,
     turnback_margin_s=90.0,
-    return_speed_mps=0.18,
+    return_speed_mps=0.12,
     # Rulebook arena <= 15 x 15 m with the entry at a corner: its far corner
     # is ~21.2 m from the launch spot (more with the launch box outside the
     # gap). 20 m sent the drone home early from far-corner rooms (maze_bench.py
@@ -103,8 +108,15 @@ CONFIG = MainConfig(
     # maps (runs 160131/162248, 2026-11-28) with 0.33 cut the reachable area
     # from ~86 m2 to 19-62 m2 (0.38: nothing). The distance to the real wall
     # is kept by the live LiDAR instead (FollowConfig: scan push + the
-    # scan_stop_m = 0.45 keep-out on every step). Soft band to 0.6 m: paths
-    # keep to the middle (test_explore_logic.py: TestCorridors).
+    # scan_stop_m = 0.40 keep-out on every step, los_clearance_m 0.36), which
+    # held min wall 0.34-0.36 m in every clean Gazebo annex5 run. Soft band to
+    # 0.6 m: paths keep to the middle (test_explore_logic.py: TestCorridors).
+    # (The old single `inflation_m` 0.30 -> "raise to ~0.38" note no longer
+    # applies: this hard/soft pair replaced it, and 0.38 closes the corridors.)
+    # TODO(hardware, Phase 2): measure the real radius with guards. 0.30 stays
+    # unless it is > ~0.37 m: then raise FollowConfig.scan_stop_m (keep-out)
+    # to radius + ~0.04 m first, not this. Keep README 7.5 the same
+    # (test_real_config.py checks it).
     explore=ExploreConfig(hard_clearance_m=0.30, soft_clearance_m=0.60),
     follow=FollowConfig(lookahead_m=0.5, yaw_mode="hold"),
 )

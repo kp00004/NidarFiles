@@ -13,6 +13,10 @@ Every automatic failsafe ends in LAND:
   - Battery low / critical -> LAND.
   - EKF (position estimate) failure -> LAND.
 
+Height indoors comes from the MTF-01 rangefinder (EK3_RNG_USE_HGT = 70
+with EK3_SRC1_POSZ = 1): the baro drifts 0.2+ m in a hall (first real
+hover, 2026-10-21). The sim uses the same (sim/params/nidar_sitl.parm).
+
 With an RC safety pilot (rc=True) the pilot takes over by flipping the
 flight-mode switch to Stabilize / AltHold / Loiter; the mission sees the
 mode leave GUIDED and stops commanding (PILOT_OVERRIDE). On top of the
@@ -84,6 +88,9 @@ def rules(mavros_system_id: int, rc: bool = False) -> List[Rule]:
         Rule("BATT_CRT_VOLT", "critical-battery failsafe at 14.0 V", 14.0),
         # -- logging --
         Rule("LOG_DISARMED", "log only while armed (SD card)", 0.0),
+        # -- height from the rangefinder indoors (same as sim/params/nidar_sitl.parm) --
+        Rule("EK3_RNG_USE_HGT", "EKF height from the MTF-01 rangefinder below 70% of its range, not the drifting baro",
+             70.0),
         # -- checked, not set: depend on setup choices --
         Rule("ARMING_CHECK",
              "pre-arm safety checks on (keep RC Channels ticked)" if rc
@@ -95,6 +102,8 @@ def rules(mavros_system_id: int, rc: bool = False) -> List[Rule]:
         Rule("RNGFND1_ORIENT", "rangefinder pointing down", ok=lambda v: _equal(v, 25), expected_text="25"),
         Rule("EK3_SRC1_POSXY", "no GPS position", ok=lambda v: _equal(v, 0), expected_text="0"),
         Rule("EK3_SRC1_VELXY", "horizontal velocity from optical flow", ok=lambda v: _equal(v, 5), expected_text="5"),
+        Rule("EK3_SRC1_POSZ", "baro as the height source (EK3_RNG_USE_HGT swaps in the rangefinder)",
+             ok=lambda v: _equal(v, 1), expected_text="1"),
         Rule("EK3_SRC1_YAW", "heading from compass", ok=lambda v: _equal(v, 1), expected_text="1"),
         Rule("EK3_SRC_OPTIONS", "ArduPilot flow guide setting", ok=lambda v: _equal(v, 0), expected_text="0"),
         Rule("COMPASS_USE", "compass in use (and calibrated!)", ok=lambda v: _equal(v, 1), expected_text="1"),

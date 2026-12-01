@@ -32,7 +32,7 @@ class TestPlanningGrid:
         assert not g.free((15, 10))
 
     def test_airmouse_clearance_still_fits_a_1m_corridor(self):
-        # 450 mm frame + 9 in props + guards: radius ~0.34-0.36 m = the real CONFIG's hard 0.36
+        # 450 mm frame + 9 in props + guards: radius ~0.34-0.36 m (real CONFIG uses 0.30 + the scan keep-out, mission.py)
         g = PlanningGrid(CORRIDOR, ExploreConfig(hard_clearance_m=0.36))
         free_rows = [r for r in range(g.height) if g.free((15, r))]
         assert free_rows, "0.36 m hard clearance closed a 1 m corridor"

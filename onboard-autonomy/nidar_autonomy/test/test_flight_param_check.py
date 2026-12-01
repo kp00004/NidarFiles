@@ -8,6 +8,7 @@ GOOD = {
     "ARMING_CHECK": 44470, "FLOW_TYPE": 5, "RNGFND1_TYPE": 10, "RNGFND1_MAX_CM": 800,
     "RNGFND1_ORIENT": 25, "EK3_SRC1_POSXY": 0, "EK3_SRC1_VELXY": 5, "EK3_SRC1_YAW": 1,
     "EK3_SRC_OPTIONS": 0, "COMPASS_USE": 1, "GPS1_TYPE": 0, "GPS2_TYPE": 0,
+    "EK3_RNG_USE_HGT": 70, "EK3_SRC1_POSZ": 1,
 }
 
 
@@ -96,3 +97,31 @@ def test_uncalibrated_rc_is_check_only():
 def test_no_rc_setup_is_unchanged():
     assert "FS_OPTIONS" not in names()
     assert by_name(evaluate(GOOD, 1))["FS_THR_ENABLE"].ok
+
+
+# -- rangefinder height (EK3_RNG_USE_HGT, as in the sim) --
+
+def test_rangefinder_height_is_set_by_apply_in_both_modes():
+    for rc, good in ((False, GOOD), (True, GOOD_RC)):
+        assert "EK3_RNG_USE_HGT" in names(rc=rc)
+        r = by_name(evaluate(dict(good, EK3_RNG_USE_HGT=-1), 1, rc=rc))["EK3_RNG_USE_HGT"]
+        assert not r.ok and r.fix == 70.0
+
+
+def test_rangefinder_height_matches_the_sim_params():
+    import pathlib
+    parm = pathlib.Path(__file__).resolve().parents[3] / "sim" / "params" / "nidar_sitl.parm"
+    if not parm.exists():
+        return
+    sim = {}
+    for line in parm.read_text().splitlines():
+        parts = line.split("#")[0].split()
+        if len(parts) == 2:
+            sim[parts[0]] = float(parts[1])
+    assert sim["EK3_RNG_USE_HGT"] == GOOD["EK3_RNG_USE_HGT"]
+    assert sim["EK3_SRC1_POSZ"] == GOOD["EK3_SRC1_POSZ"]
+
+
+def test_baro_height_source_is_check_only():
+    r = by_name(evaluate(dict(GOOD, EK3_SRC1_POSZ=2), 1))["EK3_SRC1_POSZ"]
+    assert not r.ok and r.fix is None
