@@ -413,8 +413,9 @@ Everything happens on the Jetson; the operator only presses START (and ABORT).
 | Failsafe | Action |
 |---|---|
 | ABORT, critical battery (14.0 V), FCU link lost, position stale, too high, SLAM lost > 6 s | **LAND where it is** |
-| low battery (14.5 V), > 20 m from the entry (geofence), 10 min of exploring used | **return to the entry**, then land |
-| no path home, return > 4 min | land where it is |
+| low battery (14.5 V), > 23 m from the entry (geofence), time to turn back (be home by 15 min: explore while time left - 90 s > 1.5 x estimated return) | **return to the entry**, then land |
+| no way home at all (not even along the flown track) | land where it is |
+| past 15 min while returning | only a warning: keeps flying to the entry |
 | RC mode switch | mission stops commanding (pilot flies) |
 
 Values are at the top of `missions/main_mission/mission.py` (`CONFIG` real,
@@ -426,15 +427,22 @@ outside the entry).
 and needs the LiDAR and the map (7.3, 7.4) — START is refused without a
 fresh map and SLAM pose. **Not flown yet**: first run it props-off in
 `--dry-run`, then a short tethered test with a small explore budget.
-Before it: set **`EK3_RNG_USE_HGT = 70`** on the Pixhawk (Mission Planner →
-Full Parameter List; not yet in `flight_params.py`) so the EKF takes its
-height from the MTF-01 rangefinder indoors, not the drifting baro — the sim
-already does (`sim/params/nidar_sitl.parm`). The planner's wall clearance is
-two numbers (`ExploreConfig`): **`hard_clearance_m` 0.36** (closer to a wall is
-blocked: the 450 mm frame with 9 in props and guards, radius ~0.34-0.36 m) and
-**`soft_clearance_m` 0.6** (closer costs extra, so paths keep to the middle of a
-corridor). Together they keep the rulebook's 1 m corridors open; change the hard
-value with the props.
+Before it: **`EK3_RNG_USE_HGT = 70`** (with `EK3_SRC1_POSZ = 1`) on the
+Pixhawk so the EKF takes its height from the MTF-01 rangefinder indoors, not
+the drifting baro — `flight_params.py --apply` sets it (checks POSZ), the sim
+already does (`sim/params/nidar_sitl.parm`). First maze tests fly at
+**`cruise_speed_mps` 0.2** (return estimate 0.12 m/s); go back to 0.3 / 0.18
+for full-size practice. The planner's wall clearance is
+two numbers (`ExploreConfig`): **`hard_clearance_m` 0.30** (closer to a wall is
+blocked; measured between 0.1 m cell centres, so ~0.25-0.35 m to the wall
+face) and **`soft_clearance_m` 0.6** (closer costs extra, so paths keep to the
+middle of a corridor). 0.30 is less than the drone's radius (450 mm frame,
+9 in props, guards: ~0.34-0.36 m) on purpose: real SLAM draws 1 m corridors
+0.7-0.9 m wide, and 0.33+ closes them. The real wall distance is kept by the
+live LiDAR: every step stops **`scan_stop_m` 0.40** short of any return
+(`FollowConfig`), plus the scan push. **Open:** measure the radius with guards
+on the bench (hardware Phase 2); if it is over ~0.37 m, raise `scan_stop_m`
+first. Keep this paragraph and `CONFIG` the same (`test_real_config.py`).
 
 **Main Mission (Sim)** runs the same code against ArduCopter 4.6.3 SITL in
 Gazebo, in the test maze from `TeamArdra/gps_denied` (`sim/worlds/nidar_sim.sdf`,
