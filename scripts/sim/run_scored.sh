@@ -15,7 +15,10 @@
 # Usage:
 #   scripts/sim/run_scored.sh --world annex5
 #   scripts/sim/run_scored.sh --world nidar_sim --external-gcs http://127.0.0.1:8000
+#   scripts/sim/run_scored.sh --world annex5 --explore grid      (or frontier)
 #   options: --settle S (default 60)  --timeout S (default 4500)  --keep (leave the sim running)
+#            --explore grid|frontier: sent in the START (the GCS dropdown's explore_mode);
+#            without it the mission flies NIDAR_EXPLORE (else frontier), as before
 set -uo pipefail
 [ "$(id -u)" -eq 0 ] && { echo "ERROR: run as your normal user, not with sudo." >&2; exit 1; }
 
@@ -27,6 +30,7 @@ SETTLE_S=60
 TIMEOUT_S=4500  # WALL seconds: Gazebo in WSL runs at ~0.6x real time (a 740 s flight took 1200 s); flights now use up to 30 sim min
 GCS_URL=""
 KEEP=false
+EXPLORE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --world) WORLD="$2"; shift 2 ;;
@@ -34,10 +38,16 @@ while [ $# -gt 0 ]; do
     --timeout) TIMEOUT_S="$2"; shift 2 ;;
     --external-gcs) GCS_URL="$2"; shift 2 ;;
     --keep) KEEP=true; shift ;;
+    --explore) EXPLORE="$2"; shift 2 ;;
     *) echo "unknown option: $1"; exit 1 ;;
   esac
 done
 case "$WORLD" in nidar_sim|annex5) ;; *) echo "unknown world: $WORLD"; exit 1 ;; esac
+case "$EXPLORE" in ""|grid|frontier) ;; *) echo "unknown explore mode: $EXPLORE (grid|frontier)"; exit 1 ;; esac
+# the mode this run flies: --explore (in the START) > NIDAR_EXPLORE > frontier
+EFFECTIVE_EXPLORE="${EXPLORE:-${NIDAR_EXPLORE:-frontier}}"
+START_BODY='{"mission":"main_mission_sim"}'
+[ -n "$EXPLORE" ] && START_BODY="{\"mission\":\"main_mission_sim\",\"explore_mode\":\"$EXPLORE\"}"
 
 RUN_DIR="$SIM_HOME/runs/$(date +%Y%m%d_%H%M%S)-$WORLD"
 mkdir -p "$RUN_DIR"
@@ -75,7 +85,7 @@ commit_id() {
   id=$(git --git-dir="$gd" rev-parse --short HEAD 2>/dev/null) \
     && echo "$id ($(git --git-dir="$gd" rev-parse --abbrev-ref HEAD 2>/dev/null))"
 }
-say "world=$WORLD  explore=${NIDAR_EXPLORE:-frontier}  commit=$(commit_id)  run dir=$RUN_DIR"
+say "world=$WORLD  explore=$EFFECTIVE_EXPLORE  commit=$(commit_id)  run dir=$RUN_DIR$([ -n "$EXPLORE" ] && echo "  (explore from --explore, sent in START)")"
 before=$(ls -d "$NIDAR_DIR"/logs/sim_* 2>/dev/null | sort | tail -1)
 setsid "$NIDAR_DIR/scripts/sim/start_sim.sh" --world "$WORLD" >"$RUN_DIR/start_sim.out" 2>&1 &
 SIM_PID=$!
@@ -144,7 +154,7 @@ sleep 3
 mark=$(wc -l <"$MLOG")
 started=false
 for attempt in 1 2 3 4; do
-  resp=$(curl -s -m 30 -X POST "$GCS_URL/api/mission/start" -H 'Content-Type: application/json' -d '{"mission":"main_mission_sim"}')
+  resp=$(curl -s -m 30 -X POST "$GCS_URL/api/mission/start" -H 'Content-Type: application/json' -d "$START_BODY")
   say "START attempt $attempt: $resp"
   # did it arm and take off? (or fail to arm -> wait and retry)
   for _ in $(seq 1 30); do
