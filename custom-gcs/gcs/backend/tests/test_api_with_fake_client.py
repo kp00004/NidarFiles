@@ -499,7 +499,7 @@ def test_hover_start_goes_over_the_radio_with_mission_code_not_over_rosbridge():
     resp = client.post("/api/mission/start", json={"mission": "hover"})
     assert resp.status_code == 200
     assert resp.json() == {
-        "status": "accepted", "command": "start", "mission": "hover", "nonce": 1234, "attempts": 1,
+        "status": "accepted", "command": "start", "mission": "hover", "explore_mode": None, "nonce": 1234, "attempts": 1,
     }
     assert radio.sent == [("start", 1)]
     assert fake.published_commands == []

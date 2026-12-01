@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type React from "react";
 import Panel from "./Panel";
 import { getFlightTestStatus, getMissions, getRadioStatus, postAbort, postMissionStart } from "../api";
-import type { FlightTestStatusResponse, Mission, RadioStatusResponse, TelemetryResponse } from "../types";
+import type { ExploreMode, FlightTestStatusResponse, Mission, RadioStatusResponse, TelemetryResponse } from "../types";
 
 // The operator command surface is exactly START (for the selected mission)
 // and ABORT -- see custom-gcs/CLAUDE.md Important Constraints #1. Choosing
@@ -37,6 +37,20 @@ const MISSION_WARNINGS: Record<string, string> = {
 const DEFAULT_WARNING = "REAL HARDWARE. START runs the selected mission on the vehicle. Keep the RC transmitter in hand.";
 
 type Outcome = { ok: boolean; text: string } | null;
+
+// Missions that explore: the Explore mode dropdown (Grid / Frontier) goes
+// with their START (radio param5). Choosing it is configuration, not a command.
+const EXPLORE_MISSIONS = new Set(["main_mission", "main_mission_sim"]);
+const EXPLORE_LABELS: Record<ExploreMode, string> = {
+  grid: "Grid (1 m arena cells, frontier as backup)",
+  frontier: "Frontier (nearest unexplored edge)",
+};
+
+/** The mission node's default mode from its idle line "waiting for START (default explore: grid)". */
+export function jetsonExploreDefault(detail: string | null | undefined): ExploreMode | null {
+  const m = detail?.match(/default explore: (grid|frontier)/);
+  return m ? (m[1] as ExploreMode) : null;
+}
 
 const RUNNING_STATES = new Set([
   "preflight", "setting_guided", "arming", "taking_off", "hovering", "exploring", "returning", "landing", "testing",
@@ -83,6 +97,9 @@ export default function ControlsPanel({ telemetry }: { telemetry: TelemetryRespo
   const [missions, setMissions] = useState<Mission[] | null>(null);
   const [missionsError, setMissionsError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState("");
+  // null = not touched: follow what the Jetson reports (else grid)
+  const [exploreChoice, setExploreChoice] = useState<ExploreMode | null>(null);
+  const [jetsonDefault, setJetsonDefault] = useState<ExploreMode | null>(null);
   const [radio, setRadio] = useState<RadioStatusResponse | null>(null);
   const [mission, setMission] = useState<FlightTestStatusResponse | null>(null);
   // Independent busy/outcome state per button, deliberately -- a slow START
@@ -113,6 +130,8 @@ export default function ControlsPanel({ telemetry }: { telemetry: TelemetryRespo
       if (!mounted) return;
       setRadio(r.status === "fulfilled" ? r.value : null);
       setMission(f.status === "fulfilled" ? f.value : null);
+      const reported = f.status === "fulfilled" ? jetsonExploreDefault(f.value.detail) : null;
+      if (reported) setJetsonDefault(reported);
     }
     poll();
     const id = setInterval(poll, POLL_INTERVAL_MS);
@@ -123,16 +142,19 @@ export default function ControlsPanel({ telemetry }: { telemetry: TelemetryRespo
   }, []);
 
   const selected = missions?.find((m) => m.id === selectedId) ?? null;
+  const explores = selected != null && EXPLORE_MISSIONS.has(selected.id);
+  const exploreMode: ExploreMode = exploreChoice ?? jetsonDefault ?? "grid";
 
   async function start() {
     if (startBusy || !selected) return;
     setStartBusy(true);
-    setStartOutcome({ ok: true, text: `Sending START (${selected.name}) over the radio…` });
+    const how = explores ? `, ${exploreMode} explore` : "";
+    setStartOutcome({ ok: true, text: `Sending START (${selected.name}${how}) over the radio…` });
     try {
-      const res = await postMissionStart(selected.id);
+      const res = explores ? await postMissionStart(selected.id, exploreMode) : await postMissionStart(selected.id);
       setStartOutcome({
         ok: true,
-        text: `Jetson ACCEPTED START (${res.mission}) — ${res.attempts} radio attempt${res.attempts === 1 ? "" : "s"}`,
+        text: `Jetson ACCEPTED START (${res.mission}${how}) — ${res.attempts} radio attempt${res.attempts === 1 ? "" : "s"}`,
       });
     } catch (e) {
       setStartOutcome({ ok: false, text: `START not accepted: ${e instanceof Error ? e.message : String(e)}` });
@@ -169,6 +191,7 @@ export default function ControlsPanel({ telemetry }: { telemetry: TelemetryRespo
         : mission?.state ?? null)
     : null;
   const missionName = missions?.find((m) => m.id === missionId)?.name ?? missionId ?? "";
+  const missionRunning = missionState != null && RUNNING_STATES.has(missionState);
 
   return (
     <Panel title="Mission Control">
@@ -190,6 +213,27 @@ export default function ControlsPanel({ telemetry }: { telemetry: TelemetryRespo
           ))}
         </select>
       </label>
+
+      {explores && (
+        <label className="block text-xs text-dim mb-3">
+          Explore mode
+          <select
+            aria-label="Explore mode"
+            className="mt-1 w-full bg-black/30 border border-border rounded px-2 py-1.5 text-sm text-text disabled:opacity-50"
+            value={exploreMode}
+            disabled={startBusy || missionRunning}
+            onChange={(e) => setExploreChoice(e.target.value as ExploreMode)}
+          >
+            {(["grid", "frontier"] as const).map((m) => (
+              <option key={m} value={m} className="bg-panel text-text">
+                {EXPLORE_LABELS[m]}
+                {m === jetsonDefault ? " — Jetson default" : ""}
+              </option>
+            ))}
+          </select>
+          {missionRunning && <span className="block mt-1 text-[11px]">locked while the mission runs</span>}
+        </label>
+      )}
 
       <div className="flex gap-2.5 flex-wrap">
         <button

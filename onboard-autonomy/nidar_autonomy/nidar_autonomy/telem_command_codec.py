@@ -18,6 +18,9 @@ Request: COMMAND_LONG(MAV_CMD_USER_1) addressed to the Jetson:
     param3  NIDAR_MAGIC -- rejects stray MAV_CMD_USER_1 traffic
     param4  mission code (START only): MISSION_HOVER = 1, MISSION_MOTOR_TEST = 2,
             MISSION_MAIN = 3, MISSION_MAIN_SIM = 4
+    param5  explore mode (START of a main mission, optional): 0 = the
+            mission node's default (NIDAR_EXPLORE / config), EXPLORE_FRONTIER
+            = 1, EXPLORE_GRID = 2. Older GCSs send 0, so it stays compatible.
     param7  PROTOCOL_VERSION (2)
 
 Reply: COMMAND_ACK(MAV_CMD_USER_1). `result` is MAV_RESULT_ACCEPTED or a
@@ -290,6 +293,12 @@ class RadioCommand:
     nonce: int
     mission_code: int
     protocol_version: int
+    explore_mode: Optional[str] = None  # "frontier" / "grid"; None = the mission's default
+
+
+# START param5: explore mode of a main mission (0 / unknown = its default)
+EXPLORE_MODE_CODES = {"frontier": 1, "grid": 2}
+EXPLORE_MODE_NAMES = {code: name for name, code in EXPLORE_MODE_CODES.items()}
 
 
 def x25_crc(data: bytes, crc: int = 0xFFFF) -> int:
@@ -416,6 +425,7 @@ def parse_radio_command(
         nonce=int(cmd.params[1]),
         mission_code=int(cmd.params[3]),
         protocol_version=int(cmd.params[6]),
+        explore_mode=EXPLORE_MODE_NAMES.get(int(cmd.params[4])) if math.isfinite(cmd.params[4]) else None,
     )
 
 
@@ -429,13 +439,15 @@ def encode_command_long(
     sysid: int = GCS_SYSTEM_ID,
     compid: int = GCS_COMPONENT_ID,
     protocol_version: int = PROTOCOL_VERSION,
+    explore_mode: Optional[str] = None,
 ) -> bytes:
     """The GCS side of the request. Used by tests and bench tools. The
     nonce must stay below 2**24 so it survives the float32 param exactly."""
     param1 = NIDAR_START if command == "start" else NIDAR_ABORT
+    explore = float(EXPLORE_MODE_CODES.get(explore_mode or "", 0))
     payload = struct.pack(
         _COMMAND_LONG_FMT,
-        param1, float(nonce), NIDAR_MAGIC, float(mission_code), 0.0, 0.0, float(protocol_version),
+        param1, float(nonce), NIDAR_MAGIC, float(mission_code), explore, 0.0, float(protocol_version),
         MAV_CMD_USER_1, target_system, target_component, 0,
     )
     return encode_frame(MSG_ID_COMMAND_LONG, payload, seq, sysid, compid)

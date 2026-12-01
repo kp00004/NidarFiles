@@ -411,10 +411,11 @@ class RadioTelemetryClient:
         with self._lock:
             return self._timeline.snapshot(self._clock())
 
-    def reset_timeline(self, run_key: Optional[str]) -> None:
-        """A START the Jetson accepted: a new timeline starts."""
+    def reset_timeline(self, run_key: Optional[str], explore_mode: Optional[str] = None) -> None:
+        """A START the Jetson accepted: a new timeline starts (explore_mode =
+        the one chosen in that START, if any)."""
         with self._lock:
-            self._timeline.reset(self._clock(), run_key)
+            self._timeline.reset(self._clock(), run_key, explore_mode)
 
     def latest(self, topic: str) -> Any:
         with self._lock:

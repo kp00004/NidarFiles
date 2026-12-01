@@ -280,10 +280,13 @@ export interface CameraStatusResponse {
 // command; no-ACK (504) and rejection (409) arrive as errors. The operator
 // command surface is exactly START (for a selected mission) and ABORT --
 // see custom-gcs/CLAUDE.md Important Constraints #1.
+export type ExploreMode = "grid" | "frontier";
+
 export interface RadioCommandResponse {
   status: "accepted";
   command: "start" | "abort";
   mission: string | null;
+  explore_mode?: ExploreMode | null;
   nonce: number;
   attempts: number;
 }
@@ -453,6 +456,7 @@ export interface TimelineResponse {
   turned_back_at_s: number | null;
   turn_reason: string | null;
   explore_mode: string | null;
+  jetson_explore_default?: string | null;
   return_source: string | null;
   phases: TimelinePhase[];
   events: TimelineEvent[];

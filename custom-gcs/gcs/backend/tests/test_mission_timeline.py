@@ -227,3 +227,48 @@ class TestApi:
             body = http.get("/api/mission/timeline").json()
             assert body["available"] is False and body["events"] == []
             assert http.post("/api/mission/timeline").status_code == 405
+
+
+class TestExploreModeChoice:
+    """Mission Control's Grid / Frontier dropdown: POST /api/mission/start
+    explore_mode -> radio START param5 (None = the Jetson's default)."""
+
+    def _mission(self, http, wanted):
+        return next(m["id"] for m in http.get("/api/missions").json() if m["id"] == wanted)
+
+    def test_explore_mode_goes_to_the_radio_and_into_the_timeline(self):
+        client = RadioTelemetryClient(clock=Clock())
+        radio = FakeRadioLink()
+        with TestClient(_app(client, radio)) as http:
+            mid = self._mission(http, "main_mission_sim")
+            res = http.post("/api/mission/start", json={"mission": mid, "explore_mode": "grid"})
+            assert res.status_code == 200 and res.json()["explore_mode"] == "grid"
+            assert radio.explore_modes == ["grid"]
+            body = http.get("/api/mission/timeline").json()
+            assert body["explore_mode"] == "grid"
+            assert body["events"][0]["text"] == "START sent -- mission run begins (explore: grid)"
+
+    def test_no_explore_mode_is_the_jetsons_default(self):
+        radio = FakeRadioLink()
+        with TestClient(_app(RadioTelemetryClient(clock=Clock()), radio)) as http:
+            mid = self._mission(http, "main_mission_sim")
+            res = http.post("/api/mission/start", json={"mission": mid})
+            assert res.status_code == 200 and res.json()["explore_mode"] is None
+            assert radio.explore_modes == [None]
+
+    def test_bad_mode_and_non_exploring_mission_are_refused_before_the_radio(self):
+        radio = FakeRadioLink()
+        with TestClient(_app(RadioTelemetryClient(clock=Clock()), radio)) as http:
+            sim = self._mission(http, "main_mission_sim")
+            assert http.post("/api/mission/start", json={"mission": sim, "explore_mode": "spiral"}).status_code == 422
+            hover = self._mission(http, "hover")
+            res = http.post("/api/mission/start", json={"mission": hover, "explore_mode": "grid"})
+            assert res.status_code == 400 and "main mission" in res.json()["detail"]
+        assert radio.sent == []
+
+    def test_jetson_default_from_its_idle_line(self):
+        client = RadioTelemetryClient(clock=Clock())
+        _feed(client, jetson_heartbeat(0, SIM), detail("waiting for START (default explore: grid)"))
+        snap = client.mission_timeline()
+        assert snap["jetson_explore_default"] == "grid" and snap["events"] == []
+

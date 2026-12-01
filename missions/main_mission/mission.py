@@ -46,7 +46,9 @@ from std_msgs.msg import String  # noqa: E402
 from tf2_ros import Buffer, TransformException, TransformListener  # noqa: E402
 
 from explore_logic import ExploreConfig, FollowConfig, scan_sector_points  # noqa: E402
-from main_mission_logic import MainConfig, MainMission, Perception  # noqa: E402
+from main_mission_logic import (  # noqa: E402
+    EXPLORE_MODES, TERMINAL_STATES, MainConfig, MainMission, Perception, explore_mode_for_start,
+)
 from nidar_autonomy.arena_grid import EdgeMemory, OccupancyMap, build_grid, estimate_alignment  # noqa: E402
 from nidar_autonomy.ardupilot_vehicle import ArduCopterVehicle  # noqa: E402
 from nidar_autonomy.grid_snap import GridSnap, scan_points  # noqa: E402
@@ -174,7 +176,12 @@ class MainMissionNode(Node):
         self._sim = sim
         self._mission_id = "main_mission_sim" if sim else "main_mission"
         super().__init__(f"{self._mission_id}_mission")
-        self._config = with_explore_mode(CONFIG_SIM if sim else CONFIG, explore_mode)
+        # explore mode: the START's choice (GCS dropdown, radio param5) >
+        # NIDAR_EXPLORE / --explore (explore_mode here) > frontier
+        self._base_config = CONFIG_SIM if sim else CONFIG
+        self._default_explore = explore_mode
+        self._start_explore = None  # explore_mode of the latest mission selection
+        self._config = with_explore_mode(self._base_config, explore_mode)
         self._lock = threading.RLock()
         self._mission = MainMission(self._config, self._mission_id)
         # The sim's /mavros/state can arrive seconds apart (slower than real
@@ -305,6 +312,7 @@ class MainMissionNode(Node):
             return
         if isinstance(selection, dict):
             self._selection.update(selection.get("mission_id"), time.monotonic())
+            self._start_explore = selection.get("explore_mode")
 
     def _on_command(self, msg: String) -> None:
         now = self._mission_now()
@@ -318,6 +326,7 @@ class MainMissionNode(Node):
             if msg.data != "start":
                 return
             for_us, problem = self._selection.take_for(self._mission_id, wall)
+            requested, self._start_explore = self._start_explore, None  # one selection, one START
             if not for_us:
                 return  # another mission's START: not ours, not a failure
             problem = problem or self._start_problem()
@@ -326,8 +335,14 @@ class MainMissionNode(Node):
                 self._mission.reject_start(problem)
                 self._log_change()
                 return
-            self.get_logger().warning(f"[{_now()}] START received for {self._mission_id}")
-            self._run(self._mission.start(now, snap, self._perception()))
+            mode = explore_mode_for_start(requested, self._default_explore)
+            self.get_logger().warning(
+                f"[{_now()}] START received for {self._mission_id} (explore {mode}, "
+                f"{'chosen in the START' if requested in EXPLORE_MODES else 'NIDAR_EXPLORE/default'})"
+            )
+            if self._mission.state in TERMINAL_STATES:
+                self._config = with_explore_mode(self._base_config, mode)
+            self._run(self._mission.start(now, snap, self._perception(), config=self._config))
 
     def _start_problem(self):
         """Checks beyond the mission selection (already checked by take_for)."""

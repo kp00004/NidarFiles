@@ -77,6 +77,15 @@ ABORTED = "aborted"
 FAILED = "failed"
 PILOT_OVERRIDE = "pilot_override"
 
+EXPLORE_MODES = ("frontier", "grid")
+
+
+def explore_mode_for_start(requested: Optional[str], default: str) -> str:
+    """The explore mode a START flies: the one the GCS chose in its START
+    (radio param5) if valid, else the node's default (NIDAR_EXPLORE / config)."""
+    return requested if requested in EXPLORE_MODES else default
+
+
 TERMINAL_STATES = frozenset({IDLE, COMPLETE, ABORTED, FAILED, PILOT_OVERRIDE})
 FLYING_STATES = frozenset({TAKING_OFF, EXPLORING, RETURNING})
 
@@ -329,7 +338,8 @@ class MainMission:
         self.config = config
         self.mission_id = mission_id
         self.state = IDLE
-        self.detail = "waiting for START"
+        # the GCS reads the default explore mode from this line (Mission Control dropdown)
+        self.detail = f"waiting for START (default explore: {config.explore.explore_mode})"
         self._outcome = COMPLETE
         self._snap: Optional[VehicleSnapshot] = None
         self._seen = Perception()
@@ -395,12 +405,15 @@ class MainMission:
 
     # -- operator commands ----------------------------------------------------
 
-    def start(self, now: float, snap: VehicleSnapshot, seen: Perception) -> List[Action]:
+    def start(self, now: float, snap: VehicleSnapshot, seen: Perception,
+              config: Optional[MainConfig] = None) -> List[Action]:
+        """`config`: this run's config (e.g. the explore mode chosen in the
+        START); None keeps the current one. Ignored while a run is going."""
         self._snap = snap
         if self.state not in TERMINAL_STATES:
             self.detail = f"START ignored: already {self.state}"
             return []
-        self.__init__(self.config, self.mission_id)
+        self.__init__(config or self.config, self.mission_id)
         self._snap, self._seen = snap, seen
         self.state = PREFLIGHT
         problems = self._preflight_problems(snap, seen)

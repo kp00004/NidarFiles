@@ -58,6 +58,7 @@ class Decision:
     result: int  # MAV_RESULT_*
     reason: int  # REASON_*
     duplicate: bool = False
+    explore_mode: Optional[str] = None  # forwarded with a START ("frontier"/"grid"; None = default)
 
 
 class CommandGate:
@@ -94,4 +95,4 @@ class CommandGate:
             return Decision(None, mission_id, MAV_RESULT_TEMPORARILY_REJECTED, REASON_FCU_NOT_CONNECTED)
         if any(state not in STARTABLE_MISSION_STATES for state in readiness.missions.values()):
             return Decision(None, mission_id, MAV_RESULT_TEMPORARILY_REJECTED, REASON_MISSION_BUSY)
-        return Decision("start", mission_id, MAV_RESULT_ACCEPTED, REASON_OK)
+        return Decision("start", mission_id, MAV_RESULT_ACCEPTED, REASON_OK, explore_mode=cmd.explore_mode)

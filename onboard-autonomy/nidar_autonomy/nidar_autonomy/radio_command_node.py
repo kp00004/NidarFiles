@@ -489,6 +489,7 @@ class RadioCommandNode(Node):
         reason = REASON_NAMES.get(decision.reason, str(decision.reason))
         tag = (
             f"{cmd.command.upper()} mission_code={cmd.mission_code} nonce={cmd.nonce} "
+            f"{'explore=' + cmd.explore_mode + ' ' if cmd.explore_mode else ''}"
             f"from {sender[0]}/{sender[1]}"
         )
 
@@ -628,6 +629,8 @@ class RadioCommandNode(Node):
         if decision.forward == "start":
             self._active_mission = decision.mission_id
             selection = {"mission_id": decision.mission_id, "source": "radio", "nonce": nonce}
+            if decision.explore_mode:
+                selection["explore_mode"] = decision.explore_mode  # main missions: overrides NIDAR_EXPLORE
             self._select_pub.publish(String(data=json.dumps(selection)))
         self._command_pub.publish(String(data=decision.forward))
 

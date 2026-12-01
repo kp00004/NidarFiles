@@ -123,6 +123,7 @@ class FakeRadioLink:
         self._result_cls = RadioResult
         self._unavailable_cls = RadioUnavailable
         self.sent: list[tuple[str, int]] = []
+        self.explore_modes: list[str | None] = []  # explore_mode of each send_command
         self.acked = True
         self.result = 0  # MAV_RESULT_ACCEPTED
         self.reason = "OK"
@@ -158,10 +159,11 @@ class FakeRadioLink:
         self.params[name] = value
         return ParamResult(name=name, replied=True, value=value, attempts=1)
 
-    def send_command(self, command: str, mission_code: int = 0):
+    def send_command(self, command: str, mission_code: int = 0, explore_mode: str | None = None):
         if self.unavailable is not None:
             raise self._unavailable_cls(self.unavailable)
         self.sent.append((command, mission_code))
+        self.explore_modes.append(explore_mode)
         return self._result_cls(
             command=command,
             mission_code=mission_code,

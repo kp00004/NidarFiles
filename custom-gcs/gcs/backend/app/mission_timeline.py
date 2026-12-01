@@ -73,6 +73,7 @@ _GOAL = re.compile(
 )
 _NO_FRONTIER = re.compile(r"^no reachable frontier \((\d+)/(\d+)\)")
 _CELL_SHIFT = re.compile(r"scan fits the arena grid \(([-\d]+), ([-\d]+)\) cell")
+_DEFAULT_EXPLORE = re.compile(r"default explore: (\w+)")
 _EXPLORE_MODE = re.compile(r"exploring \((\w+) mode\)")
 
 _FAILSAFE_WORDS = ("lost", "fail", "abort", "kill", "pilot", "failsafe", "landing where it is", "disarm")
@@ -84,7 +85,7 @@ def classify_detail(text: str) -> Optional[dict]:
     event list (key: consecutive events with the same key merge into one),
     or None for lines not worth an event."""
     t = text.strip()
-    if not t or t == "waiting for START" or t.endswith("waiting for radio START"):
+    if not t or t.startswith("waiting for START") or t.endswith("waiting for radio START"):
         return None
     m = _GOAL.match(t)
     if m:
@@ -177,6 +178,7 @@ class MissionTimeline:
         self._mission: Optional[str] = None
         self._detail: Optional[str] = None
         self._fcu: Optional[tuple] = None  # (armed, mode)
+        self._jetson_explore_default: Optional[str] = None  # from its idle line
         self._state_at = float("-inf")
         self._clear(None)
 
@@ -202,14 +204,16 @@ class MissionTimeline:
 
     # -- run lifecycle --------------------------------------------------------------
 
-    def reset(self, now: float, run_key: Optional[str]) -> None:
+    def reset(self, now: float, run_key: Optional[str], explore_mode: Optional[str] = None) -> None:
         """A START the Jetson acknowledged: a new run starts here."""
         if run_key is not None and run_key == self._run_key:
             return
         self._clear(run_key)
         self._begin(now)
         self._reset_at = now
-        self._add(now, "phase", "START sent -- mission run begins", None)
+        self._explore_mode = explore_mode  # confirmed by the "exploring (X mode)" line later
+        chosen = f" (explore: {explore_mode})" if explore_mode else ""
+        self._add(now, "phase", f"START sent -- mission run begins{chosen}", None)
 
     def _begin(self, now: float) -> None:
         self._started_at = now
@@ -268,6 +272,9 @@ class MissionTimeline:
         if not text or text == self._detail:
             return
         self._detail = text
+        default = _DEFAULT_EXPLORE.search(text)
+        if default:
+            self._jetson_explore_default = default.group(1)
         info = classify_detail(text)
         if info is None or self._started_at is None:
             return
@@ -378,6 +385,7 @@ class MissionTimeline:
             "turned_back_at_s": self._turned_back_t,
             "turn_reason": self._turn_reason,
             "explore_mode": self._explore_mode,
+            "jetson_explore_default": self._jetson_explore_default,
             "return_source": self._return_source,
             "phases": [dict(p) for p in self._phases],
             "events": [{k: v for k, v in e.items() if k != "key"} for e in self._events],

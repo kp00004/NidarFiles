@@ -112,3 +112,11 @@ def test_no_start_while_another_mission_is_running(requested, missions):
 def test_abort_accepted_while_another_mission_runs():
     d = CommandGate().decide(RadioCommand("abort", 5, 0, 2), GCS, Readiness(True, {"motor_test": "testing"}))
     assert (d.forward, d.result) == ("abort", MAV_RESULT_ACCEPTED)
+
+
+def test_start_carries_the_explore_mode_and_no_mode_means_the_default():
+    gate = CommandGate()
+    ready = Readiness(True, {"main_mission_sim": "idle"})
+    d = gate.decide(RadioCommand("start", 21, 4, 2, explore_mode="grid"), GCS, ready)
+    assert (d.forward, d.mission_id, d.explore_mode) == ("start", "main_mission_sim", "grid")
+    assert gate.decide(RadioCommand("start", 22, 4, 2), GCS, ready).explore_mode is None

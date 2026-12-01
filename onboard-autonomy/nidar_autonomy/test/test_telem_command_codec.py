@@ -159,3 +159,16 @@ def test_heartbeat_carries_mission_code_in_the_high_byte():
     mav = pytest.importorskip("pymavlink.dialects.v20.common")
     parsed = mav.MAVLink(None).parse_char(encode_heartbeat(11, 3, mission_code=2))
     assert (parsed.custom_mode >> 8, parsed.custom_mode & 0xFF) == (2, 11)
+
+
+class TestExploreMode:
+    @pytest.mark.parametrize("mode", ["grid", "frontier", None])
+    def test_round_trip(self, mode):
+        frame = MavlinkStreamParser().feed(encode_command_long("start", 42, 4, seq=1, explore_mode=mode))[0]
+        parsed = parse_radio_command(decode_command_long(frame.payload), *OWN)
+        assert parsed.explore_mode == mode and parsed.mission_code == 4
+
+    @pytest.mark.parametrize("param5, mode", [(0.0, None), (1.0, "frontier"), (2.0, "grid"), (9.0, None), (float("nan"), None)])
+    def test_param5_codes_and_older_gcs(self, param5, mode):
+        cmd = CommandLong((1.0, 7.0, NIDAR_MAGIC, 4.0, param5, 0.0, 2.0), MAV_CMD_USER_1, *OWN, 0)
+        assert parse_radio_command(cmd, *OWN).explore_mode == mode

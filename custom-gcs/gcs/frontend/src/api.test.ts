@@ -124,6 +124,12 @@ describe("api.ts", () => {
     expect(init.signal).toBeInstanceOf(AbortSignal);
   });
 
+  it("postMissionStart adds explore_mode only when one is chosen", async () => {
+    const fetchMock = mockFetchOnce({ status: "accepted", command: "start", mission: "main_mission_sim", nonce: 1, attempts: 1 });
+    await postMissionStart("main_mission_sim", "grid");
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body as string)).toEqual({ mission: "main_mission_sim", explore_mode: "grid" });
+  });
+
   it("no call ever uses an absolute URL with a host", async () => {
     const fetchMock = mockFetchOnce({ status: "accepted" });
     await postMissionStart("hover");

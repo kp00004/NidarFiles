@@ -167,3 +167,49 @@ describe("ControlsPanel (Mission Control)", () => {
     expect(screen.getByText("Pixhawk not connected (no FCU telemetry)")).toBeInTheDocument();
   });
 });
+
+describe("ControlsPanel explore mode (Grid / Frontier)", () => {
+  const SIM = { id: "main_mission_sim", name: "Main Mission (Sim)", description: "sim" };
+
+  async function renderSim(detail = "waiting for START (default explore: frontier)", state = "idle") {
+    vi.spyOn(api, "getMissions").mockResolvedValue([SIM, HOVER]);
+    vi.spyOn(api, "getRadioStatus").mockResolvedValue({ ...RADIO_UP, jetson_mission: "main_mission_sim", jetson_mission_state: state });
+    vi.spyOn(api, "getFlightTestStatus").mockResolvedValue({
+      scenario: "main_mission_sim", state, target_altitude_m: 1, current_altitude_m: null,
+      current_position: null, duration_s: null, elapsed_hover_s: null, armed: false,
+      execution_mode: "real", detail, flight_mode: "GUIDED",
+    });
+    render(<ControlsPanel telemetry={null} />);
+    await screen.findByRole("option", { name: "Main Mission (Sim)" });
+  }
+
+  it("shows both modes, defaulting to the Jetson's reported default", async () => {
+    await renderSim();
+    const select = (await screen.findByRole("combobox", { name: "Explore mode" })) as HTMLSelectElement;
+    await waitFor(() => expect(select.value).toBe("frontier"));
+    expect(Array.from(select.options).map((o) => o.value)).toEqual(["grid", "frontier"]);
+    expect(screen.getByRole("option", { name: /Frontier.*Jetson default/ })).toBeInTheDocument();
+  });
+
+  it("defaults to grid when the Jetson reports nothing, and START sends the chosen mode", async () => {
+    const spy = vi.spyOn(api, "postMissionStart").mockResolvedValue({ ...accepted("start"), mission: "main_mission_sim" });
+    await renderSim("taking off");
+    const select = (await screen.findByRole("combobox", { name: "Explore mode" })) as HTMLSelectElement;
+    expect(select.value).toBe("grid");
+    fireEvent.change(select, { target: { value: "frontier" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "START" }));
+    });
+    expect(spy).toHaveBeenCalledWith("main_mission_sim", "frontier");
+    expect(await screen.findByText(/ACCEPTED START \(main_mission_sim, frontier explore\)/)).toBeInTheDocument();
+  });
+
+  it("is locked while a mission runs and hidden for missions that don't explore", async () => {
+    await renderSim("exploring: goal (1.0, 2.0), 3.0 m, 4 frontier(s)", "exploring");
+    const select = await screen.findByRole("combobox", { name: "Explore mode" });
+    await waitFor(() => expect(select).toBeDisabled());
+    expect(screen.getByText("locked while the mission runs")).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("combobox", { name: "Mission" }), { target: { value: "hover" } });
+    expect(screen.queryByRole("combobox", { name: "Explore mode" })).toBeNull();
+  });
+});

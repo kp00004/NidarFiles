@@ -142,6 +142,10 @@ _FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend" / "dist"
 _PARAM_NAME = re.compile(r"^[A-Z0-9_]{1,16}$")
 
 
+# Missions that explore (Mission Control's Grid / Frontier dropdown applies to these)
+EXPLORE_MODE_MISSIONS = frozenset({"main_mission", "main_mission_sim"})
+
+
 def _mission_to_response(mission: MissionDefinition) -> MissionResponse:
     return MissionResponse(id=mission.id, name=mission.name, description=mission.description)
 
@@ -505,12 +509,17 @@ def create_app(
             # See perception_detections above -- same degrade-not-500 rule.
             return CameraStatusResponse()
 
-    def send_over_radio(command: str, mission: MissionDefinition | None) -> RadioCommandResponse:
+    def send_over_radio(
+        command: str, mission: MissionDefinition | None, explore_mode: str | None = None
+    ) -> RadioCommandResponse:
         """START/ABORT go only over the command radio. Success is reported
         only when the Jetson ACKed and accepted the command."""
         label = command.upper()
         try:
-            result = radio.send_command(command, mission.radio_code if mission else 0)
+            if explore_mode is None:  # keeps older radio links / doubles working
+                result = radio.send_command(command, mission.radio_code if mission else 0)
+            else:
+                result = radio.send_command(command, mission.radio_code if mission else 0, explore_mode=explore_mode)
         except RadioUnavailable as exc:
             raise HTTPException(status_code=503, detail=f"{exc} -- {label} not sent") from exc
         # A new START = a new mission run: the flown-path track starts over
@@ -523,7 +532,7 @@ def create_app(
         # (a refused START must not wipe the timeline of a run in progress)
         reset_timeline = getattr(ros_client, "reset_timeline", None)
         if reset_timeline is not None and run_key is not None and result.accepted:
-            reset_timeline(run_key)
+            reset_timeline(run_key, explore_mode)
         if not result.acked:
             raise HTTPException(
                 status_code=504,
@@ -538,6 +547,7 @@ def create_app(
             status="accepted",
             command=command,
             mission=mission.id if mission else None,
+            explore_mode=explore_mode,
             nonce=result.nonce,
             attempts=result.attempts,
         )
@@ -650,7 +660,12 @@ def create_app(
             mission = get_mission(body.mission)
         except MissionNotFoundError:
             raise HTTPException(status_code=404, detail=f"unknown mission: {body.mission!r}")
-        return send_over_radio("start", mission)
+        if body.explore_mode is not None and mission.id not in EXPLORE_MODE_MISSIONS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"explore_mode only applies to the main mission, not {mission.id!r}",
+            )
+        return send_over_radio("start", mission, body.explore_mode)
 
     # -- Simulation control surface -----------------------------------------
     #

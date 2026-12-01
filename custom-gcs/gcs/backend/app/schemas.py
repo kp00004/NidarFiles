@@ -5,6 +5,8 @@ OccupancyGrid is."""
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel
 
 
@@ -372,6 +374,9 @@ class MultiStepFlightTestStatusResponse(BaseModel):
 
 class MissionStartRequest(BaseModel):
     mission: str
+    # Main missions only: "grid" / "frontier" for this run (radio START
+    # param5); None = the Jetson's default (NIDAR_EXPLORE / config).
+    explore_mode: Literal["grid", "frontier"] | None = None
 
 
 class RadioCommandResponse(BaseModel):
@@ -382,6 +387,7 @@ class RadioCommandResponse(BaseModel):
     status: str
     command: str
     mission: str | None = None
+    explore_mode: str | None = None
     nonce: int
     attempts: int
 
@@ -566,6 +572,7 @@ class TimelineResponse(BaseModel):
     turned_back_at_s: float | None = None
     turn_reason: str | None = None
     explore_mode: str | None = None
+    jetson_explore_default: str | None = None  # the mission node's default (its idle line)
     return_source: str | None = None
     phases: list[TimelinePhase] = []
     events: list[TimelineEvent] = []

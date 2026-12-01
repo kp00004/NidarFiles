@@ -7,7 +7,8 @@ import.
 
     GCS 255/190 --COMMAND_LONG(MAV_CMD_USER_1)--> Jetson 1/191
         param1 START=1 / ABORT=2, param2 nonce, param3 magic 4242,
-        param4 mission code, param7 protocol version
+        param4 mission code, param5 explore mode (main missions: 0 = the
+        Jetson's default, 1 frontier, 2 grid), param7 protocol version
     Jetson --COMMAND_ACK--> GCS
         result MAV_RESULT, progress = reason code, result_param2 = nonce
     Jetson --HEARTBEAT (1 Hz)--> GCS
@@ -68,6 +69,9 @@ MISSION_STATE_NAMES = {
 }
 
 # Heartbeat high byte -> mission id (app/missions.py radio codes). 0 = none known.
+# START param5 (onboard telem_command_codec.EXPLORE_MODE_CODES)
+EXPLORE_MODE_CODES = {"frontier": 1, "grid": 2}
+
 MISSION_NAMES_BY_CODE = {1: "hover", 2: "motor_test", 3: "main_mission", 4: "main_mission_sim"}
 
 MAV_MODE_FLAG_GUIDED_ENABLED = 8

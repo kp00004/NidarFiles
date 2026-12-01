@@ -11,7 +11,7 @@ from dataclasses import replace
 
 from main_mission_logic import (
     ABORTED, ARMING, COMPLETE, EXPLORING, FAILED, GUIDED, LAND, LANDING, PILOT_OVERRIDE,
-    RETURNING, SETTING_GUIDED, TAKING_OFF, Action, MainConfig, MainMission, Perception,
+    RETURNING, SETTING_GUIDED, TAKING_OFF, Action, MainConfig, MainMission, Perception, explore_mode_for_start,
 )
 from nidar_autonomy.vehicle_snapshot import VehicleSnapshot
 
@@ -706,3 +706,28 @@ class TestArenaReturn:
         m.tick(t + 4.0, flying(pos=(1.0, 1.0, 1.0)), seen_(t + 4.0))
         assert m._cell_shift == (1, 0)
         assert "cell(s) over" in m.detail or "arena grid" in m.detail
+
+
+class TestExploreModeChoice:
+    """GCS dropdown -> radio START param5 -> mission selection -> start(config)."""
+
+    def test_precedence_start_choice_over_the_node_default(self):
+        assert explore_mode_for_start("grid", "frontier") == "grid"
+        assert explore_mode_for_start("frontier", "grid") == "frontier"
+        assert explore_mode_for_start(None, "grid") == "grid"  # no choice in the START: NIDAR_EXPLORE/default
+        assert explore_mode_for_start("spiral", "frontier") == "frontier"  # unknown: the default
+
+    def test_idle_line_tells_the_gcs_the_default(self):
+        assert MainMission(CFG).detail == "waiting for START (default explore: frontier)"
+
+    def test_start_flies_the_given_config_and_keeps_it_for_the_run(self):
+        m = MainMission(CFG)
+        grid = replace(CFG, explore=replace(CFG.explore, explore_mode="grid"))
+        m.start(0, snap(), seen(), config=grid)
+        assert m.config.explore.explore_mode == "grid" and m._goal_source() == ", via grid"
+
+    def test_a_start_while_running_changes_nothing(self):
+        m = airborne()
+        grid = replace(CFG, explore=replace(CFG.explore, explore_mode="grid"))
+        assert m.start(5.0, flying(), seen(), config=grid) == []
+        assert m.state == EXPLORING and m.config.explore.explore_mode == "frontier"

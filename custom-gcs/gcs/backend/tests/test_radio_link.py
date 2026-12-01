@@ -209,3 +209,16 @@ def test_heartbeat_carries_the_active_mission():
     finally:
         link.stop()
     assert (status["jetson_mission"], status["jetson_mission_state"]) == ("motor_test", "testing")
+
+
+@pytest.mark.parametrize("mode, param5", [("grid", 2.0), ("frontier", 1.0), (None, 0.0)])
+def test_start_carries_the_explore_mode_in_param5(fast_retries, mode, param5):
+    jetson = FakeJetson()
+    link, _ = _link(jetson)
+    try:
+        assert link.send_command("start", mission_code=4, explore_mode=mode).accepted
+        link.send_command("abort")
+    finally:
+        link.stop()
+    assert (jetson.received[0].param4, jetson.received[0].param5) == (4.0, param5)
+    assert jetson.received[-1].param5 == 0.0  # ABORT never carries one

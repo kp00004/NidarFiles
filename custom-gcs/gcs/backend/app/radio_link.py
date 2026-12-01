@@ -28,6 +28,7 @@ from typing import Callable, Optional
 from pymavlink.dialects.v20 import common as mavlink
 
 from .radio_protocol import (
+    EXPLORE_MODE_CODES,
     GCS_COMPONENT_ID,
     FCU_RELAY_COMPONENT_ID,
     GCS_SYSTEM_ID,
@@ -258,7 +259,9 @@ class RadioLink:
 
     # -- commands ---------------------------------------------------------------
 
-    def send_command(self, command: str, mission_code: int = 0) -> RadioResult:
+    def send_command(self, command: str, mission_code: int = 0, explore_mode: str | None = None) -> RadioResult:
+        """explore_mode ("frontier"/"grid", START only) goes in param5; None
+        = 0 = the Jetson's default, as every older GCS sends."""
         if command not in ("start", "abort"):
             raise ValueError(f"invalid command {command!r}")
         attempts, interval = (
@@ -273,15 +276,17 @@ class RadioLink:
         message = self._mav.command_long_encode(
             JETSON_SYSTEM_ID, JETSON_COMPONENT_ID, MAV_CMD_USER_1, 0,
             NIDAR_START if command == "start" else NIDAR_ABORT,
-            float(nonce), NIDAR_MAGIC, float(mission_code), 0.0, 0.0, float(PROTOCOL_VERSION),
+            float(nonce), NIDAR_MAGIC, float(mission_code),
+            float(EXPLORE_MODE_CODES.get(explore_mode or "", 0)) if command == "start" else 0.0,
+            0.0, float(PROTOCOL_VERSION),
         )
         sent = 0
         try:
             for sent in range(1, attempts + 1):
                 self._write(message)
                 logger.warning(
-                    "radio: %s mission_code=%s nonce=%s sent (attempt %s/%s)",
-                    command.upper(), mission_code, nonce, sent, attempts,
+                    "radio: %s mission_code=%s explore=%s nonce=%s sent (attempt %s/%s)",
+                    command.upper(), mission_code, explore_mode or "default", nonce, sent, attempts,
                 )
                 if waiter["event"].wait(interval):
                     break
@@ -392,7 +397,7 @@ class DisabledRadioLink:
     def stop(self) -> None:
         pass
 
-    def send_command(self, command: str, mission_code: int = 0) -> RadioResult:
+    def send_command(self, command: str, mission_code: int = 0, explore_mode: str | None = None) -> RadioResult:
         raise RadioUnavailable("command radio is disabled (GCS_RADIO_ENABLED=false)")
 
     def read_param(self, name: str) -> ParamResult:

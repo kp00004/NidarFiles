@@ -7,6 +7,7 @@ import type {
   CameraStatusResponse,
   ComponentsResponse,
   CoverageResponse,
+  ExploreMode,
   FlightTestStatusResponse,
   FrontiersResponse,
   HealthResponse,
@@ -211,8 +212,11 @@ async function postJson<T>(path: string, body: unknown, timeoutMs: number): Prom
 
 // START for the selected mission, over the command radio. Resolves only if
 // the Jetson ACKed and accepted it.
-export function postMissionStart(mission: string): Promise<RadioCommandResponse> {
-  return postJson<RadioCommandResponse>("/api/mission/start", { mission }, COMMAND_TIMEOUT_MS);
+// exploreMode (main missions): "grid" / "frontier" for this run -- sent only
+// when given; without it the Jetson flies its default (NIDAR_EXPLORE).
+export function postMissionStart(mission: string, exploreMode?: ExploreMode): Promise<RadioCommandResponse> {
+  const body = exploreMode ? { mission, explore_mode: exploreMode } : { mission };
+  return postJson<RadioCommandResponse>("/api/mission/start", body, COMMAND_TIMEOUT_MS);
 }
 
 // Simulation control -- see api.ts's module comment and
