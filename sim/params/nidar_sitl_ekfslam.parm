@@ -52,3 +52,8 @@ EK3_SRC2_VELZ 0
 EK3_SRC2_YAW 1
 # no velocity blending across sources
 EK3_SRC_OPTIONS 0
+
+# sim optical flow over-reads ~25%; scale it down so flow velocity agrees with the SLAM position
+# (2026-12-02 test 5: 257 s flight vs 5-40 s without). Real drone: calibrate its own flow scale.
+FLOW_FXSCALER -200
+FLOW_FYSCALER -200
