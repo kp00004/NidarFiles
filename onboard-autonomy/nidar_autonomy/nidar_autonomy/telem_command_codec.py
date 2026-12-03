@@ -12,7 +12,8 @@ Jetson is 1/191 (MAV_COMP_ID_ONBOARD_COMPUTER). The Pixhawk is not on it.
 
 Request: COMMAND_LONG(MAV_CMD_USER_1) addressed to the Jetson:
 
-    param1  NIDAR_START (1.0) or NIDAR_ABORT (2.0)
+    param1  NIDAR_START (1.0), NIDAR_ABORT (2.0) or NIDAR_RECALL (3.0: fly back
+            to the entry and land there -- the rulebook's 'emergency recall')
     param2  nonce -- the GCS resends the same nonce until it gets an ACK;
             the Jetson acts on each nonce once and re-ACKs resends
     param3  NIDAR_MAGIC -- rejects stray MAV_CMD_USER_1 traffic
@@ -146,6 +147,7 @@ GCS_COMPONENT_ID = 190
 
 NIDAR_START = 1.0
 NIDAR_ABORT = 2.0
+NIDAR_RECALL = 3.0
 NIDAR_MAGIC = 4242.0
 PROTOCOL_VERSION = 2
 
@@ -243,7 +245,7 @@ HOVER_VALUE_NAMES = {
 
 STATUSTEXT_CHUNK_LEN = 50
 
-_PARAM_TO_COMMAND = {NIDAR_START: "start", NIDAR_ABORT: "abort"}
+_PARAM_TO_COMMAND = {NIDAR_START: "start", NIDAR_ABORT: "abort", NIDAR_RECALL: "recall"}
 
 _COMMAND_LONG_FMT = "<7fHBBB"  # 33 bytes, MAVLink wire order
 _COMMAND_LONG_LEN = struct.calcsize(_COMMAND_LONG_FMT)
@@ -289,7 +291,7 @@ class CommandLong:
 
 @dataclass(frozen=True)
 class RadioCommand:
-    command: str  # exactly "start" or "abort"
+    command: str  # exactly "start", "abort" or "recall"
     nonce: int
     mission_code: int
     protocol_version: int
@@ -443,7 +445,7 @@ def encode_command_long(
 ) -> bytes:
     """The GCS side of the request. Used by tests and bench tools. The
     nonce must stay below 2**24 so it survives the float32 param exactly."""
-    param1 = NIDAR_START if command == "start" else NIDAR_ABORT
+    param1 = {"start": NIDAR_START, "recall": NIDAR_RECALL}.get(command, NIDAR_ABORT)
     explore = float(EXPLORE_MODE_CODES.get(explore_mode or "", 0))
     payload = struct.pack(
         _COMMAND_LONG_FMT,

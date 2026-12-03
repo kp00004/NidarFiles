@@ -61,6 +61,15 @@ def test_abort_is_always_forwarded(readiness):
     assert (d.forward, d.result) == ("abort", MAV_RESULT_ACCEPTED)
 
 
+@pytest.mark.parametrize(
+    "readiness",
+    [Readiness(False, {}), Readiness(True, {"main_mission": "exploring"}), Readiness(False, {"hover": "landing"})],
+)
+def test_recall_is_always_forwarded(readiness):
+    d = CommandGate().decide(RadioCommand("recall", 4, 0, 1), GCS, readiness)
+    assert (d.forward, d.result) == ("recall", MAV_RESULT_ACCEPTED)
+
+
 def test_resend_returns_original_decision_and_is_not_forwarded_again():
     gate = CommandGate()
     first = gate.decide(_start(nonce=9), GCS, READY)

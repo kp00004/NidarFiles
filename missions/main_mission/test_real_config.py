@@ -78,3 +78,20 @@ def test_scan_keep_out_clears_the_real_radius_with_guards():
 
 def test_real_and_sim_plan_with_the_same_clearance():
     assert _config()["explore"] == _config("CONFIG_SIM")["explore"]
+
+
+def _start_jetson_default(var):
+    src = open(os.path.join(_HERE, "..", "..", "scripts", "jetson", "start_jetson.sh"), encoding="utf-8").read()
+    m = re.search(var + r'="\$\{NIDAR_' + var + r':-([0-9.]+)\}"', src)
+    assert m, f"start_jetson.sh no longer sets {var}"
+    return float(m.group(1))
+
+
+def test_real_lidar_sees_inside_the_scan_keep_out():
+    # review 2026-12-04: range_min 0.4 == scan_stop_m 0.40 left the scan stop
+    # blind exactly inside its keep-out. The LiDAR (and the mission's own
+    # filter) must report walls well inside scan_stop_m; the drone's own
+    # guards are masked by angle (NIDAR_LIDAR_SELF_MASK), not by range.
+    f = FollowConfig()
+    assert _start_jetson_default("LIDAR_MIN_RANGE_M") <= f.scan_stop_m - 0.15
+    assert f.scan_min_range_m <= f.scan_stop_m - 0.15

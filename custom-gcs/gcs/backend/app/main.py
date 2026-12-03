@@ -26,7 +26,7 @@ The API surface is intentionally small. In particular: there is no route
 that can modify navigation, the map, or survivor tags, and there are
 exactly two mutating routes affecting the REAL mission:
 POST /api/mission/start (START for a mission chosen from app/missions.py)
-and POST /api/command/abort. Both go ONLY over the MicroLR900 command
+and POST /api/command/abort (+ /api/command/recall). All go ONLY over the MicroLR900 command
 radio (app/radio_link.py) to the Jetson -- never over Wi-Fi/rosbridge --
 and return success only when the Jetson has ACKed AND accepted the
 command. There is no mission-less START. Telemetry comes back over the
@@ -555,6 +555,13 @@ def create_app(
     @app.post("/api/command/abort", response_model=RadioCommandResponse, tags=["command"])
     def abort_mission() -> RadioCommandResponse:
         return send_over_radio("abort", None)
+
+    @app.post("/api/command/recall", response_model=RadioCommandResponse, tags=["command"])
+    def recall_mission() -> RadioCommandResponse:
+        """Emergency recall (rulebook Annexure 2 10): the drone stops
+        exploring, flies back to the entry and lands there. Like ABORT it is
+        a permitted operator action, not a manual intervention."""
+        return send_over_radio("recall", None)
 
     @app.get("/api/radio/status", response_model=RadioStatusResponse, tags=["command"])
     def radio_status() -> RadioStatusResponse:

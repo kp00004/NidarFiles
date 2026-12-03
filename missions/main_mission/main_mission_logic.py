@@ -57,7 +57,9 @@ from explore_logic import (
     scan_slide,
     trail_path,
 )
-from nidar_autonomy.arena_grid import ArenaGrid, best_cell_shift, clearance_fn, route, wall_segments
+from nidar_autonomy.arena_grid import (
+    ArenaGrid, OccupancyMap, best_cell_shift, clearance_fn, estimate_alignment, route, wall_segments,
+)
 from nidar_autonomy.geometry import wrap
 from nidar_autonomy.vehicle_snapshot import VehicleSnapshot
 
@@ -142,6 +144,15 @@ class MainConfig:
     trail_step_m: float = 0.3
     trail_radius_m: float = 0.25
     entry_tolerance_m: float = 0.4  # "back at the entry" -> LAND
+    entry_ground_max_drift_m: float = 0.5  # the entry = the SLAM pose at START unless the climb moved it more
+    # The entry heading (the frame of the entry funnel, the behind-start line
+    # and the corner block in explore_logic.in_bounds) snapped to the nearest
+    # arena wall axis, fitted on the map (arena_grid.estimate_alignment), if
+    # within this many degrees of the take-off heading; 0 = off. Without it a
+    # drone placed 10 deg off mapped 21 % of annex5 instead of 57 %: the
+    # tilted funnel sealed the first side corridor (review 2026-12-04).
+    entry_axis_snap_max_deg: float = 30.0
+    entry_axis_snap_window_s: float = 30.0  # only while this young into exploring (no late frame change)
     # Grid snapping: fly home to where the entry really is (the recorded entry
     # + the SLAM drift measured against the 1 m arena grid), not to where the
     # drifted SLAM frame puts it (run 20261129_003547 landed 0.59 m off).
@@ -223,8 +234,22 @@ class MainConfig:
     low_battery_v: Optional[float] = None  # in flight -> return
     critical_battery_v: Optional[float] = None  # in flight -> land now
     battery_stale_s: float = 5.0
+    # low_battery_v must hold this long before the return (a sag under a
+    # climb or a hard turn is not an empty pack); critical lands at once.
+    low_battery_hold_s: float = 3.0
+    # Communication-loss recovery (rulebook 8.19 / 8.31 / Annexure 2 10):
+    # nothing heard from the GCS for this long while exploring -> fly back to
+    # the entry and land there (the operator can't ABORT without the radio).
+    # None = off.
+    radio_loss_return_s: Optional[float] = 15.0
     explore: ExploreConfig = field(default_factory=ExploreConfig)
     follow: FollowConfig = field(default_factory=FollowConfig)
+
+
+def c_entry_max_climb_drift_m(c: "MainConfig") -> float:
+    """Further than this from the launch spot after the climb: the ground
+    SLAM pose is not trusted (SLAM moved), the airborne one is used."""
+    return c.entry_ground_max_drift_m
 
 
 class SimilarityTransform2D:
@@ -332,6 +357,9 @@ class Perception:
     # The sticky 1 m arena grid (arena_grid.build_grid + EdgeMemory) in the
     # map frame's drift-free part (the frame its alignment was fitted in).
     arena: Optional[ArenaGrid] = None
+    # Seconds since the Jetson last heard the GCS over the radio (the GCS
+    # sends a 1 Hz heartbeat); None = unknown (no radio status) -> no action.
+    radio_age_s: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -367,6 +395,10 @@ class MainMission:
         self._est_return_s: Optional[float] = None  # latest estimate of the time home (s)
         self._est_return_at = -math.inf
         self._entry: Optional[EntryPose] = None
+        self._entry_axis_done = False  # entry heading snapped to the arena axis (or given up)
+        self._ground_slam: Optional[Tuple[float, float, float]] = None  # SLAM pose at START
+        self._last_tick = 0.0  # `now` of the latest tick
+        self._low_batt_since: Optional[float] = None  # below low_battery_v since
         self._drift: Tuple[float, float] = (0.0, 0.0)  # grid-snap drift (Perception.drift), bounded
         self._arena_mode = False  # returning along the arena grid now
         self._arena_planned = -math.inf
@@ -428,6 +460,7 @@ class MainMission:
         if problems:
             return self._fail("preflight failed: " + "; ".join(problems))
         self._ground = snap.position
+        self._ground_slam = seen.slam_pose  # the launch spot in the map frame (the entry to land on)
         self._started_at = now
         if snap.mode == GUIDED:
             return self._request_arm(now)
@@ -461,6 +494,18 @@ class MainMission:
         self.detail = "operator ABORT -- already landing"
         return []
 
+    def recall(self, now: float, snap: VehicleSnapshot) -> List[Action]:
+        """Operator RECALL (the rulebook's 'emergency recall'): stop exploring,
+        fly back to the entry and land there. On the ground or still climbing
+        it is an ABORT (it is at the entry anyway)."""
+        self._snap = snap
+        if self.state == EXPLORING:
+            return self._begin_return(now, "operator RECALL")
+        if self.state == RETURNING:
+            self.detail = f"RECALL received: already returning ({self._return_reason})"
+            return []
+        return self.abort(now, snap)
+
     def internal_error(self, now: float, reason: str) -> List[Action]:
         if self.state in TERMINAL_STATES:
             self.detail = reason
@@ -483,6 +528,7 @@ class MainMission:
 
     def tick(self, now: float, snap: VehicleSnapshot, seen: Perception) -> List[Action]:
         self._snap, self._seen = snap, seen
+        self._last_tick = now
         self._drift = self._bounded_drift(seen)
         if self.state == SETTING_GUIDED:
             if not self._link_ok(snap):
@@ -602,6 +648,11 @@ class MainMission:
                 return self._land(now, "no SLAM pose at take-off altitude -- landing", FAILED)
             x, y, yaw = seen.slam_pose
             dx, dy = self._bounded_drift(seen)
+            g = self._ground_slam
+            if g is not None and math.hypot(x - g[0], y - g[1]) <= c_entry_max_climb_drift_m(self.config):
+                # land where it took off, not where the climb drifted it to
+                # (the entry used to be recorded at 80 % of take-off height)
+                x, y = g[0], g[1]
             self._entry = EntryPose(x - dx, y - dy, yaw)  # where it really is (drift ~0 this early)
             self.state = EXPLORING
             self._explore_started = now
@@ -645,8 +696,11 @@ class MainMission:
             reason = None
             if math.hypot(x - entry.x, y - entry.y) > c.geofence_m:
                 reason = f"geofence: {c.geofence_m:.0f} m from the entry"
-            elif self._battery_below(snap, c.low_battery_v):
+            elif self._low_battery_held(now, snap):
                 reason = f"low battery ({snap.battery_voltage_v:.2f} V)"
+            elif (c.radio_loss_return_s is not None and seen.radio_age_s is not None
+                  and seen.radio_age_s > c.radio_loss_return_s):
+                reason = f"radio link to the GCS lost ({seen.radio_age_s:.0f} s)"
             elif c.explore_budget_s is not None and now - self._explore_started >= c.explore_budget_s:
                 reason = f"exploration time budget ({c.explore_budget_s:.0f} s) used"
             else:
@@ -950,9 +1004,12 @@ class MainMission:
         closer than scan_stop_m to a live LiDAR return (FollowConfig.scan_stop_m,
         explore_logic.scan_slide): stops at a wall ahead, slides along a side wall."""
         f = self.config.follow
-        if (not f.scan_repulsion or seen.scan_points is None or seen.scan_age_s is None
-                or seen.scan_age_s > f.scan_max_age_s):
-            return target
+        if not f.scan_repulsion or seen.scan_points is None or seen.scan_age_s is None:
+            return target  # no LiDAR in this setup at all
+        if seen.scan_age_s > f.scan_max_age_s:
+            # the LiDAR went quiet: the near-wall guard is blind -- hold here
+            # rather than fly on (SLAM loss lands it if it stays quiet)
+            return (x, y)
         cy, sy = math.cos(yaw), math.sin(yaw)
         pts = [(x + px * cy - py * sy, y + px * sy + py * cy) for px, py in seen.scan_points]
         target = scan_slide((x, y), target, pts, f.scan_stop_m)
@@ -1074,6 +1131,8 @@ class MainMission:
     def _planning_grid(self, map_grid: dict) -> PlanningGrid:
         """Rebuilt only when a new /map arrives (~1 Hz), not every tick."""
         if self._grid is None or self._grid_source is not map_grid:
+            if self._entry is not None and not self._entry_axis_done and self.state == EXPLORING:
+                self._snap_entry_to_axis(map_grid)
             self._grid = PlanningGrid(map_grid, self.config.explore, self._entry, self._wall_memory)
             self._grid_source = map_grid
             if self._entry is not None and not self._entry.corner_side and self.state == EXPLORING:
@@ -1084,6 +1143,38 @@ class MainMission:
                     self._grid = PlanningGrid(map_grid, self.config.explore, self._entry, self._wall_memory)
                     self._raw_grid = None
         return self._grid
+
+    def _snap_entry_to_axis(self, map_grid: dict) -> None:
+        """Turn the entry heading onto the nearest arena wall axis (see
+        MainConfig.entry_axis_snap_max_deg). Tried on each new /map until the
+        walls give an alignment, for entry_axis_snap_window_s at most."""
+        c = self.config
+        if c.entry_axis_snap_max_deg <= 0:
+            self._entry_axis_done = True
+            return
+        if self._explore_started is not None and self._last_tick - self._explore_started > c.entry_axis_snap_window_s:
+            self._entry_axis_done = True
+            return
+        al = self._seen.arena.alignment if self._seen.arena is not None else None
+        if al is None:
+            try:
+                i = map_grid["info"]
+                o = i["origin"]["position"]
+                m = OccupancyMap(map_grid["data"], int(i["width"]), int(i["height"]), float(i["resolution"]),
+                                 float(o["x"]), float(o["y"]))
+                al = estimate_alignment(m)
+            except (KeyError, TypeError, ValueError):
+                al = None
+        if al is None:
+            return  # too little wall mapped yet: next /map
+        self._entry_axis_done = True
+        quarter = math.pi / 2
+        k = round(wrap(self._entry.yaw - al.theta_rad) / quarter)
+        axis = wrap(al.theta_rad + k * quarter)
+        delta = wrap(axis - self._entry.yaw)
+        if abs(delta) <= math.radians(c.entry_axis_snap_max_deg):
+            self._entry = dataclasses.replace(self._entry, yaw=axis)
+            self._raw_grid = None
 
     # -- internals: frames --------------------------------------------------------
 
@@ -1273,6 +1364,14 @@ class MainMission:
             and snap.battery_age_s <= self.config.battery_stale_s
             and snap.battery_voltage_v < limit
         )
+
+    def _low_battery_held(self, now: float, snap: VehicleSnapshot) -> bool:
+        if not self._battery_below(snap, self.config.low_battery_v):
+            self._low_batt_since = None
+            return False
+        if self._low_batt_since is None:
+            self._low_batt_since = now
+        return now - self._low_batt_since >= self.config.low_battery_hold_s
 
     def _request_arm(self, now: float) -> List[Action]:
         self.state = ARMING

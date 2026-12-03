@@ -278,13 +278,14 @@ export interface CameraStatusResponse {
 // START/ABORT go over the MicroLR900 command radio (backend
 // app/radio_link.py). A 200 means the Jetson ACKed AND accepted the
 // command; no-ACK (504) and rejection (409) arrive as errors. The operator
-// command surface is exactly START (for a selected mission) and ABORT --
+// command surface is exactly START (for a selected mission), ABORT and
+// RECALL (fly home and land: the rulebook's "emergency recall") --
 // see custom-gcs/CLAUDE.md Important Constraints #1.
 export type ExploreMode = "grid" | "frontier";
 
 export interface RadioCommandResponse {
   status: "accepted";
-  command: "start" | "abort";
+  command: "start" | "abort" | "recall";
   mission: string | null;
   explore_mode?: ExploreMode | null;
   nonce: number;

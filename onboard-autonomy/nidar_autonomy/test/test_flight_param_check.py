@@ -3,12 +3,13 @@ from nidar_autonomy.flight_param_check import evaluate, names, report
 
 GOOD = {
     "SYSID_MYGCS": 1, "FS_GCS_ENABLE": 5, "FS_GCS_TIMEOUT": 3.0, "FS_EKF_ACTION": 1,
-    "BATT_FS_LOW_ACT": 1, "BATT_FS_CRT_ACT": 1, "FS_THR_ENABLE": 0,
+    "BATT_FS_LOW_ACT": 0, "BATT_FS_CRT_ACT": 1, "FS_THR_ENABLE": 0,
     "BATT_ARM_VOLT": 14.7, "BATT_LOW_VOLT": 14.5, "BATT_CRT_VOLT": 14.0, "LOG_DISARMED": 0,
     "ARMING_CHECK": 44470, "FLOW_TYPE": 5, "RNGFND1_TYPE": 10, "RNGFND1_MAX_CM": 800,
     "RNGFND1_ORIENT": 25, "EK3_SRC1_POSXY": 0, "EK3_SRC1_VELXY": 5, "EK3_SRC1_YAW": 1,
     "EK3_SRC_OPTIONS": 0, "COMPASS_USE": 1, "GPS1_TYPE": 0, "GPS2_TYPE": 0,
     "EK3_RNG_USE_HGT": 70, "EK3_SRC1_POSZ": 1,
+    "FENCE_ENABLE": 1, "FENCE_TYPE": 3, "FENCE_ALT_MAX": 2.0, "FENCE_RADIUS": 30, "FENCE_ACTION": 2,
 }
 
 
@@ -32,7 +33,7 @@ def test_float_rounding_from_the_fcu_is_accepted():
 
 
 def test_bench_values_from_today_need_fixing():
-    values = dict(GOOD, SYSID_MYGCS=255, FS_GCS_ENABLE=0, BATT_FS_LOW_ACT=0, BATT_FS_CRT_ACT=0,
+    values = dict(GOOD, SYSID_MYGCS=255, FS_GCS_ENABLE=0, BATT_FS_LOW_ACT=1, BATT_FS_CRT_ACT=0,
                   FS_EKF_ACTION=0, BATT_ARM_VOLT=13.0, BATT_LOW_VOLT=13.2, BATT_CRT_VOLT=12.8, LOG_DISARMED=1)
     r = by_name(evaluate(values, 1))
     assert r["SYSID_MYGCS"].fix == 1.0
@@ -125,3 +126,11 @@ def test_rangefinder_height_matches_the_sim_params():
 def test_baro_height_source_is_check_only():
     r = by_name(evaluate(dict(GOOD, EK3_SRC1_POSZ=2), 1))["EK3_SRC1_POSZ"]
     assert not r.ok and r.fix is None
+
+
+def test_low_battery_does_not_land_under_the_missions_return():
+    # the Pixhawk's own LAND at the mission's 14.5 V return voltage cut the
+    # return short (review 2026-12-04): low = warn, critical = LAND
+    r = by_name(evaluate(dict(GOOD, BATT_FS_LOW_ACT=1), 1))
+    assert not r["BATT_FS_LOW_ACT"].ok and r["BATT_FS_LOW_ACT"].fix == 0.0
+    assert by_name(evaluate(GOOD, 1))["BATT_FS_CRT_ACT"].ok

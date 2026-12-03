@@ -13,6 +13,10 @@ Parameters:
   yaw_offset_deg  direction of the LiDAR's 0° mark relative to the nose,
                   clockwise (0 = mounted facing forward)
   range_min_m / range_max_m   0.15 / 12.0 (A2M8)
+  self_mask_deg   sectors where the drone's own frame/guards are seen,
+                  "from:to,..." degrees counter-clockwise from the nose
+                  ("" = none); returns there closer than self_mask_range_m
+                  (default 0.4) are dropped (rplidar_protocol.laserscan_bins)
   motor_pwm       660 (SLAMTEC default)
 """
 
@@ -38,6 +42,7 @@ from .rplidar_protocol import (
     laserscan_bins,
     motor_pwm_command,
     parse_descriptor,
+    parse_sectors,
 )
 from .topics import SCAN_TOPIC
 
@@ -57,6 +62,8 @@ class LidarNode(Node):
         self._yaw_offset = float(self.declare_parameter("yaw_offset_deg", 0.0).value)
         self._range_min = float(self.declare_parameter("range_min_m", 0.15).value)
         self._range_max = float(self.declare_parameter("range_max_m", 12.0).value)
+        self._self_mask = parse_sectors(str(self.declare_parameter("self_mask_deg", "").value))
+        self._self_mask_range = float(self.declare_parameter("self_mask_range_m", 0.4).value)
         self._pwm = int(self.declare_parameter("motor_pwm", DEFAULT_MOTOR_PWM).value)
         self._pub = self.create_publisher(LaserScan, SCAN_TOPIC, 5)
         self._stop = threading.Event()
@@ -143,7 +150,8 @@ class LidarNode(Node):
         msg.scan_time = 0.1
         msg.range_min = self._range_min
         msg.range_max = self._range_max
-        msg.ranges = [float(r) for r in laserscan_bins(turn, self._yaw_offset, BINS, self._range_min)]
+        msg.ranges = [float(r) for r in laserscan_bins(
+            turn, self._yaw_offset, BINS, self._range_min, self._self_mask, self._self_mask_range)]
         self._pub.publish(msg)
         self._turns += 1
 

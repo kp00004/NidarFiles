@@ -61,6 +61,7 @@ from nidar_autonomy.topics import (  # noqa: E402
     MAIN_MISSION_STATUS_TOPIC,
     MAP_TOPIC,
     MISSION_SELECT_TOPIC,
+    RADIO_STATUS_TOPIC,
     VALIDATED_COMMAND_TOPIC,
 )
 
@@ -78,7 +79,7 @@ CONFIG = MainConfig(
     # The sim and maze_bench.py REAL_CONFIG were validated at 0.3.
     cruise_speed_mps=0.2,
     # Dynamic turn-back (main_mission_logic.MainConfig: flight_limit_s ...):
-    # be home by 15 min -- explore while time_left - 90 s > 1.5 x (A* path
+    # be home by 15 min -- explore while time_left - 60 s > 1.2 x (A* path
     # home / 0.18 m/s + 30 s), time_left = 900 s - time since START. Past 15
     # min it only warns and keeps flying to the entry (never lands in place
     # for time). FLAG for kp: team estimate ~20 min battery (kp 2026-11-28),
@@ -89,7 +90,12 @@ CONFIG = MainConfig(
     # return and 14.0 V landing stay hard failsafes on top (critical battery
     # DOES land in place).
     flight_limit_s=900.0,
-    turnback_margin_s=90.0,
+    # 1.2 x and 60 s, not 1.5 x and 90 s (review 2026-12-04): with 0.12 m/s
+    # (already 0.6 x cruise) on top, 1.5/90 turned back with ~10 min left and
+    # an actual return of ~3 min -- 52-57 % of annex5 mapped. 1.2/60 on the
+    # annex5 2D bench: 65-66 %, home by ~10 min, same wall clearance.
+    turnback_factor=1.2,
+    turnback_margin_s=60.0,
     return_speed_mps=0.12,
     # Rulebook arena <= 15 x 15 m with the entry at a corner: its far corner
     # is ~21.2 m from the launch spot (more with the launch box outside the
@@ -209,6 +215,7 @@ class MainMissionNode(Node):
         self._last_logged = (self._mission.state, self._mission.detail)
         self._map = None  # (dict, monotonic receive time)
         self._scan = None  # (closest return per sector in the LiDAR frame, monotonic receive time)
+        self._radio = None  # (GCS silence in s as radio_command_node reported it, monotonic receive time)
         self._grid_snap = GridSnap()
         self._snap_alignment = None
         self._edge_memory = EdgeMemory()  # sticky walls of the mission's own arena grid
@@ -231,6 +238,7 @@ class MainMissionNode(Node):
         self.create_subscription(LaserScan, SCAN_TOPIC, self._guarded("scan", self._on_scan), qos_profile_sensor_data)
         self.create_subscription(String, MISSION_SELECT_TOPIC, self._guarded("selection", self._on_select), 10)
         self.create_subscription(String, VALIDATED_COMMAND_TOPIC, self._guarded("command", self._on_command), 10)
+        self.create_subscription(String, RADIO_STATUS_TOPIC, self._guarded("radio status", self._on_radio_status), 10)
         status_topic = MAIN_MISSION_SIM_STATUS_TOPIC if sim else MAIN_MISSION_STATUS_TOPIC
         self._status_pub = self.create_publisher(String, status_topic, 10)
         self.create_timer(0.1, self._guarded("tick", self._tick))
@@ -246,6 +254,22 @@ class MainMissionNode(Node):
 
     def _on_map(self, msg: OccupancyGrid) -> None:
         self._map = (occupancy_grid_msg_to_dict(msg), time.monotonic())
+
+    def _on_radio_status(self, msg: String) -> None:
+        try:
+            age = json.loads(msg.data).get("last_rx_age_s")
+        except (json.JSONDecodeError, TypeError, AttributeError):
+            return
+        if isinstance(age, (int, float)):
+            self._radio = (float(age), time.monotonic())
+
+    def _radio_age(self):
+        """Seconds since the GCS was last heard: the radio node's figure plus
+        the age of its report (a dead radio node counts as silence too).
+        None until the first report: no radio status, no radio-loss action."""
+        if self._radio is None:
+            return None
+        return self._radio[0] + (time.monotonic() - self._radio[1])
 
     def _on_scan(self, msg: LaserScan) -> None:
         f = self._config.follow
@@ -314,7 +338,8 @@ class MainMissionNode(Node):
         if GRID_SNAP and pose is not None and time.monotonic() - self._track_at >= 0.2:
             self._track_at = time.monotonic()  # the drone's track for the sticky walls' fly-through
             self._edge_memory.add_pose(*self._grid_snap.corrected(pose[0], pose[1]))
-        return Perception(grid, map_age, pose, age, scan, scan_age, drift, self._arena if GRID_SNAP else None)
+        return Perception(grid, map_age, pose, age, scan, scan_age, drift, self._arena if GRID_SNAP else None,
+                          self._radio_age())
 
     def _on_select(self, msg: String) -> None:
         try:
@@ -334,6 +359,10 @@ class MainMissionNode(Node):
             if msg.data == "abort":
                 self.get_logger().error(f"[{_now()}] ABORT received (state {self._mission.state})")
                 self._run(self._mission.abort(now, snap))
+                return
+            if msg.data == "recall":
+                self.get_logger().error(f"[{_now()}] RECALL received (state {self._mission.state})")
+                self._run(self._mission.recall(now, snap))
                 return
             if msg.data != "start":
                 return

@@ -123,7 +123,7 @@ class HoverMissionNode(Node):
         now = time.monotonic()
         snap = self._vehicle.snapshot()
         with self._lock:
-            if msg.data == "abort":
+            if msg.data in ("abort", "recall"):  # RECALL: this mission stays at the entry -- same as ABORT
                 self.get_logger().error(f"[{_now()}] ABORT received (state {self._mission.state})")
                 self._run(self._mission.abort(now, snap))
                 return
