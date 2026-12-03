@@ -560,7 +560,7 @@ def create_app(
     def recall_mission() -> RadioCommandResponse:
         """Emergency recall (rulebook Annexure 2 10): the drone stops
         exploring, flies back to the entry and lands there. Like ABORT it is
-        a permitted operator action, not a manual intervention."""
+        a permitted operator action under the rulebook (no penalty)."""
         return send_over_radio("recall", None)
 
     @app.get("/api/radio/status", response_model=RadioStatusResponse, tags=["command"])
