@@ -176,6 +176,13 @@ export function postAbort(): Promise<RadioCommandResponse> {
   return postAction<RadioCommandResponse>("/api/command/abort", ABORT_TIMEOUT_MS);
 }
 
+// RECALL (emergency recall) over the command radio: the drone stops
+// exploring, flies back to the entry and lands there. Same short bound as
+// ABORT. Resolves only if the Jetson accepted it.
+export function postRecall(): Promise<RadioCommandResponse> {
+  return postAction<RadioCommandResponse>("/api/command/recall", ABORT_TIMEOUT_MS);
+}
+
 export function getRadioStatus(): Promise<RadioStatusResponse> {
   return getJson<RadioStatusResponse>("/api/radio/status");
 }

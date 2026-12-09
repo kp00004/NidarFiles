@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from typing import Callable, List, Mapping, Optional
 
 FS_GCS_LAND = 5
+FS_ACTION_NONE = 0
 FS_ACTION_LAND = 1
 EKF_FS_LAND = 1
 FS_THR_LAND = 3                 # RC failsafe: always LAND
@@ -77,14 +78,27 @@ def rules(mavros_system_id: int, rc: bool = False) -> List[Rule]:
         Rule("FS_GCS_TIMEOUT", "seconds of Jetson silence before LAND", 3.0),
         # -- other failsafes -> LAND --
         Rule("FS_EKF_ACTION", "position estimate fails -> LAND", float(EKF_FS_LAND)),
-        Rule("BATT_FS_LOW_ACT", "battery low -> LAND", float(FS_ACTION_LAND)),
+        # Low battery: WARN only on the Pixhawk -- the Main Mission flies home
+        # at 14.5 V itself. With LAND here the Pixhawk landed ~10 s
+        # (BATT_LOW_TIMER) into that return, wherever it was (review
+        # 2026-12-04). Critical stays LAND; Jetson silence still lands (FS_GCS).
+        Rule("BATT_FS_LOW_ACT", "battery low -> warn only (the mission flies home)", float(FS_ACTION_NONE)),
         Rule("BATT_FS_CRT_ACT", "battery critical -> LAND", float(FS_ACTION_LAND)),
         Rule("FS_THR_ENABLE", "RC signal lost -> LAND", float(FS_THR_LAND)) if rc
         else Rule("FS_THR_ENABLE", "no RC receiver: RC failsafe off", 0.0),
         *(_rc_rules() if rc else []),
+        # -- Pixhawk geofence: a backstop that still works if the Jetson's
+        # mission (its 23 m geofence) is gone. Max altitude 2 m (net/ceiling
+        # above a 1 m flight) and a 30 m circle round home (ArduCopter's
+        # smallest radius) -> LAND, never RTL (no GPS indoors). Review 2026-12-04.
+        Rule("FENCE_ENABLE", "Pixhawk geofence on (backstop to the mission's own)", 1.0),
+        Rule("FENCE_TYPE", "fence: max altitude + circle", 3.0),
+        Rule("FENCE_ALT_MAX", "fence: max 2 m above home", 2.0),
+        Rule("FENCE_RADIUS", "fence: 30 m circle round home (ArduCopter minimum)", 30.0),
+        Rule("FENCE_ACTION", "fence breach -> LAND (no RTL without GPS)", 2.0),
         # -- battery limits for flight (4S) --
         Rule("BATT_ARM_VOLT", "no arming below 14.7 V (4S)", 14.7),
-        Rule("BATT_LOW_VOLT", "low-battery failsafe at 14.5 V", 14.5),
+        Rule("BATT_LOW_VOLT", "low-battery warning at 14.5 V (= mission's return)", 14.5),
         Rule("BATT_CRT_VOLT", "critical-battery failsafe at 14.0 V", 14.0),
         # -- logging --
         Rule("LOG_DISARMED", "log only while armed (SD card)", 0.0),

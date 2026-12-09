@@ -48,6 +48,9 @@ class TestParseRadioCommand:
     def test_abort(self):
         assert parse_radio_command(_cmd(param1=2.0, mission=0.0), *OWN).command == "abort"
 
+    def test_recall(self):
+        assert parse_radio_command(_cmd(param1=3.0, mission=0.0), *OWN).command == "recall"
+
     def test_unknown_mission_and_version_are_passed_through_for_the_gate_to_nack(self):
         parsed = parse_radio_command(_cmd(mission=9.0, version=1.0), *OWN)
         assert (parsed.mission_code, parsed.protocol_version) == (9, 1)
@@ -55,7 +58,7 @@ class TestParseRadioCommand:
     @pytest.mark.parametrize(
         "kwargs",
         [
-            {"param1": 3.0},
+            {"param1": 4.0},
             {"magic": 0.0},
             {"command": 31011},
             {"target": (2, JETSON_COMPONENT_ID)},

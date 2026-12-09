@@ -64,9 +64,20 @@ LIDAR_YAW_DEG="${NIDAR_LIDAR_YAW_DEG:-0}"
 # Map: packets per second (~145 B each) and the cell size sent to the GCS.
 MAP_RATE_HZ="${NIDAR_MAP_RATE_HZ:-2.0}"
 MAP_CELL_M="${NIDAR_MAP_CELL_M:-0.25}"
-# Ignore LiDAR returns closer than this (m): the person holding it, or the
-# drone's own frame/props. Applies to the LiDAR panel and the map.
-LIDAR_MIN_RANGE_M="${NIDAR_LIDAR_MIN_RANGE_M:-0.4}"
+# Ignore LiDAR returns closer than this (m). Small on purpose: the mission's
+# near-wall stop (scan_stop_m 0.40) must see walls INSIDE 0.4 m (review
+# 2026-12-04: a 0.4 m minimum blinded it exactly where it matters). The
+# drone's own frame/guards are dropped by ANGLE instead (LIDAR_SELF_MASK).
+# Hand-held mapping: NIDAR_LIDAR_MIN_RANGE_M=0.4 keeps the person out.
+LIDAR_MIN_RANGE_M="${NIDAR_LIDAR_MIN_RANGE_M:-0.15}"
+# Sectors where the LiDAR sees the drone itself ("from:to,..." degrees,
+# counter-clockwise from the nose, e.g. "35:55,125:145,-145:-125,-55:-35"
+# for 4 guards on the diagonals); returns there closer than
+# LIDAR_SELF_MASK_RANGE_M are dropped. Find them on the bench (README 7.3).
+LIDAR_SELF_MASK="${NIDAR_LIDAR_SELF_MASK:-}"
+LIDAR_SELF_MASK_RANGE_M="${NIDAR_LIDAR_SELF_MASK_RANGE_M:-0.4}"
+# Cartographer's own minimum range (the map): unchanged at 0.4 m.
+CARTO_MIN_RANGE_M="${NIDAR_CARTO_MIN_RANGE_M:-0.4}"
 # Map with the Pixhawk's IMU: auto = when the Pixhawk is connected and
 # /mavros/imu/data arrives at >= MAP_IMU_MIN_HZ; off = LiDAR only (e.g. the
 # Pixhawk sits on the bench while the LiDAR is carried around: its IMU would
@@ -118,7 +129,10 @@ LIDAR_RATE_HZ="$(ros_double "$LIDAR_RATE_HZ")" || fail "NIDAR_LIDAR_RATE_HZ must
 LIDAR_YAW_DEG="$(ros_double "$LIDAR_YAW_DEG")" || fail "NIDAR_LIDAR_YAW_DEG must be a number of degrees (e.g. 0, 90, 180, 270)"
 MAP_RATE_HZ="$(ros_double "$MAP_RATE_HZ")" || fail "NIDAR_MAP_RATE_HZ must be a number (e.g. 2 or 1.0)"
 MAP_CELL_M="$(ros_double "$MAP_CELL_M")" || fail "NIDAR_MAP_CELL_M must be a number of metres (e.g. 0.25)"
-LIDAR_MIN_RANGE_M="$(ros_double "$LIDAR_MIN_RANGE_M")" || fail "NIDAR_LIDAR_MIN_RANGE_M must be a number of metres (e.g. 0.4)"
+LIDAR_MIN_RANGE_M="$(ros_double "$LIDAR_MIN_RANGE_M")" || fail "NIDAR_LIDAR_MIN_RANGE_M must be a number of metres (e.g. 0.15)"
+LIDAR_SELF_MASK_RANGE_M="$(ros_double "$LIDAR_SELF_MASK_RANGE_M")" || fail "NIDAR_LIDAR_SELF_MASK_RANGE_M must be a number of metres (e.g. 0.4)"
+CARTO_MIN_RANGE_M="$(ros_double "$CARTO_MIN_RANGE_M")" || fail "NIDAR_CARTO_MIN_RANGE_M must be a number of metres (e.g. 0.4)"
+[[ -z "$LIDAR_SELF_MASK" || "$LIDAR_SELF_MASK" =~ ^-?[0-9.]+:-?[0-9.]+(,-?[0-9.]+:-?[0-9.]+)*$ ]]   || fail "NIDAR_LIDAR_SELF_MASK must look like 35:55,125:145 (degrees from:to, counter-clockwise from the nose)"
 case "$MAP_IMU" in auto|off) ;; *) fail "NIDAR_MAP_IMU must be auto or off" ;; esac
 MAP_IMU_MIN_HZ="$(ros_double "$MAP_IMU_MIN_HZ")" || fail "NIDAR_MAP_IMU_MIN_HZ must be a number (e.g. 30)"
 LIDAR_X_M="$(ros_double "$LIDAR_X_M")" || fail "NIDAR_LIDAR_X_M must be a number of metres (e.g. 0.05)"
@@ -244,10 +258,13 @@ run radio_command_node ros2 run nidar_autonomy radio_command_node --ros-args \
 run hover_mission python3 "$NIDAR_DIR/missions/hover/mission.py"
 run motor_test_mission python3 "$NIDAR_DIR/missions/motor_test/mission.py"
 run main_mission python3 "$NIDAR_DIR/missions/main_mission/mission.py"
+# LAND if a flying mission program dies or hangs (MAVROS would keep the
+# Pixhawk's FS_GCS heartbeat alive): mission_watchdog_logic.py
+run mission_watchdog ros2 run nidar_autonomy mission_watchdog_node
 if $LIDAR; then
   run lidar_node ros2 run nidar_autonomy lidar_node --ros-args \
     -p "serial_port:=$LIDAR_PORT" -p "baud:=$LIDAR_BAUD" -p "yaw_offset_deg:=$LIDAR_YAW_DEG" \
-    -p "range_min_m:=$LIDAR_MIN_RANGE_M"
+    -p "range_min_m:=$LIDAR_MIN_RANGE_M" -p "self_mask_range_m:=$LIDAR_SELF_MASK_RANGE_M"     ${LIDAR_SELF_MASK:+-p "self_mask_deg:='$LIDAR_SELF_MASK'"}  # quoted: YAML would read 35:55 as a number
 fi
 if $MAP && ! $LIDAR; then
   say "WARNING: no LiDAR -- no map"
@@ -264,7 +281,7 @@ elif $MAP; then
     mkdir -p "$CARTO_DIR"
     cp "$CARTO_SHARE/revo_lds.lua" "$NIDAR_DIR/scripts/jetson/cartographer/nidar_2d.lua" \
       "$NIDAR_DIR/scripts/jetson/cartographer/nidar_2d_imu.lua" "$CARTO_DIR/"
-    sed -i "s/^TRAJECTORY_BUILDER_2D.min_range = .*/TRAJECTORY_BUILDER_2D.min_range = $LIDAR_MIN_RANGE_M/" "$CARTO_DIR/nidar_2d.lua"
+    sed -i "s/^TRAJECTORY_BUILDER_2D.min_range = .*/TRAJECTORY_BUILDER_2D.min_range = $CARTO_MIN_RANGE_M/" "$CARTO_DIR/nidar_2d.lua"
     CARTO_CONFIG=nidar_2d.lua
     CARTO_ARGS=()
     SLAM_KIND="LiDAR only"

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type React from "react";
 import Panel from "./Panel";
-import { getFlightTestStatus, getMissions, getRadioStatus, postAbort, postMissionStart } from "../api";
+import { getFlightTestStatus, getMissions, getRadioStatus, postAbort, postMissionStart, postRecall } from "../api";
 import type { ExploreMode, FlightTestStatusResponse, Mission, RadioStatusResponse, TelemetryResponse } from "../types";
 
 // The operator command surface is exactly START (for the selected mission)
@@ -108,6 +108,8 @@ export default function ControlsPanel({ telemetry }: { telemetry: TelemetryRespo
   const [abortBusy, setAbortBusy] = useState(false);
   const [startOutcome, setStartOutcome] = useState<Outcome>(null);
   const [abortOutcome, setAbortOutcome] = useState<Outcome>(null);
+  const [recallBusy, setRecallBusy] = useState(false);
+  const [recallOutcome, setRecallOutcome] = useState<Outcome>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -177,6 +179,22 @@ export default function ControlsPanel({ telemetry }: { telemetry: TelemetryRespo
       });
     } finally {
       setAbortBusy(false);
+    }
+  }
+
+  // RECALL: fly back to the entry and land there (the rulebook's
+  // "emergency recall"). Separate busy state: never blocks ABORT.
+  async function recall() {
+    if (recallBusy) return;
+    setRecallBusy(true);
+    setRecallOutcome({ ok: true, text: "Sending RECALL over the radio…" });
+    try {
+      const res = await postRecall();
+      setRecallOutcome({ ok: true, text: `Jetson ACCEPTED RECALL — flying back to the entry (${res.attempts} radio attempt${res.attempts === 1 ? "" : "s"})` });
+    } catch (e) {
+      setRecallOutcome({ ok: false, text: `RECALL not confirmed: ${e instanceof Error ? e.message : String(e)} — use ABORT` });
+    } finally {
+      setRecallBusy(false);
     }
   }
 
@@ -252,6 +270,15 @@ export default function ControlsPanel({ telemetry }: { telemetry: TelemetryRespo
         >
           STOP / ABORT
         </button>
+        <button
+          type="button"
+          className="font-semibold px-4 py-2.5 rounded-md border border-warn bg-warn text-black disabled:opacity-40 disabled:cursor-not-allowed"
+          disabled={recallBusy}
+          onClick={recall}
+          title="Stop exploring, fly back to the entry and land there"
+        >
+          RECALL
+        </button>
       </div>
 
       {startOutcome && (
@@ -259,6 +286,9 @@ export default function ControlsPanel({ telemetry }: { telemetry: TelemetryRespo
       )}
       {abortOutcome && (
         <div className={`mt-2.5 text-xs font-semibold ${abortOutcome.ok ? "text-ok" : "text-bad"}`}>{abortOutcome.text}</div>
+      )}
+      {recallOutcome && (
+        <div className={`mt-2.5 text-xs font-semibold ${recallOutcome.ok ? "text-ok" : "text-bad"}`}>{recallOutcome.text}</div>
       )}
 
       <div className="mt-3 rounded-md border border-border bg-black/20 divide-y divide-[#1d252d]">

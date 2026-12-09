@@ -50,7 +50,7 @@ import math
 import os
 import threading
 import time
-from typing import Optional
+from typing import Optional, Tuple
 
 import rclpy
 from geometry_msgs.msg import PoseStamped, TwistStamped
@@ -174,6 +174,10 @@ class RadioCommandNode(Node):
         # Sticky arena walls (arena_grid.EdgeMemory): a wall SLAM fades on a
         # revisit stays in the grid until the drone flies through that edge.
         self._arena_memory = EdgeMemory()
+        # Cell (0, 0) of the arena grid sent to the GCS: the SLAM pose when the
+        # last START was accepted (the launch spot), not Cartographer's boot
+        # pose -- the stack is started before the drone is carried to the pad.
+        self._arena_start: Tuple[float, float] = (0.0, 0.0)
         self._grid_snap = GridSnap()  # SLAM drift vs the 1 m grid, for the track
         self._snap_scan_at = -1e9
         self._param_text_id = 0
@@ -361,7 +365,7 @@ class RadioCommandNode(Node):
                         f"grid lines at {al.offset_u:.2f} / {al.offset_v:.2f} m"
                     )
                 self._arena_alignment = al
-                grid = build_grid(m, al, memory=self._arena_memory)
+                grid = build_grid(m, al, *self._arena_start, memory=self._arena_memory)
                 if grid is not None:
                     self._telemetry.update_arena(time.monotonic(), grid)
             except Exception as exc:  # noqa: BLE001 -- never take the radio node down
@@ -628,6 +632,12 @@ class RadioCommandNode(Node):
             return
         if decision.forward == "start":
             self._active_mission = decision.mission_id
+            if self._tf_buffer is not None:
+                try:
+                    t = self._tf_buffer.lookup_transform("map", "laser", Time())
+                    self._arena_start = (t.transform.translation.x, t.transform.translation.y)
+                except Exception:  # noqa: BLE001 -- no SLAM: keep the old origin
+                    pass
             selection = {"mission_id": decision.mission_id, "source": "radio", "nonce": nonce}
             if decision.explore_mode:
                 selection["explore_mode"] = decision.explore_mode  # main missions: overrides NIDAR_EXPLORE

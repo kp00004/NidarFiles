@@ -197,7 +197,7 @@ Look for `OK:` lines: radio port, `dialout`, ModemManager inactive, `eno1` addre
 ```
 It checks everything a no-RC flight needs: Jetson silent → LAND
 (`SYSID_MYGCS`, `FS_GCS_ENABLE=5`, `FS_GCS_TIMEOUT=3`), battery/EKF
-failsafes → LAND, flight battery limits (14.7/14.5/14.0 V), `LOG_DISARMED=0`,
+failsafe → LAND (low battery only warns: the Main Mission flies home itself), Pixhawk geofence, flight battery limits (14.7/14.5/14.0 V), `LOG_DISARMED=0`,
 and the optical-flow/EKF setup. **CHECK** items it won't change (e.g.
 `ARMING_CHECK`, sensor settings) — fix those in Mission Planner. It ends with
 `ALL OK` when ready.
@@ -372,9 +372,15 @@ corridors and glass are hard. The map starts where the LiDAR is switched on
 Needs Cartographer once: `setup_jetson.sh` installs
 `ros-humble-cartographer-ros` (internet). Settings: `NIDAR_MAP_RATE_HZ`
 (map packets per second, default 2), `NIDAR_MAP_CELL_M` (default 0.25; the
-competition grid is 1 m), `NIDAR_LIDAR_MIN_RANGE_M` (default 0.4 m: closer
-returns are ignored -- the person holding the LiDAR, or the drone's own
-frame/props; raise it if a white blob follows the blue dot). With the IMU:
+competition grid is 1 m), `NIDAR_LIDAR_MIN_RANGE_M` (default **0.15 m** --
+small on purpose: the mission's wall stop at 0.40 m must see walls inside
+0.4 m; for hand-held mapping set 0.4 so the person holding it is ignored),
+`NIDAR_LIDAR_SELF_MASK` (the directions where the LiDAR sees the drone's own
+frame/guards, e.g. `35:55,125:145,-145:-125,-55:-35`, degrees counter-clockwise
+from the nose; returns there closer than `NIDAR_LIDAR_SELF_MASK_RANGE_M`, 0.4,
+are dropped -- find them on the bench with the drone assembled: anything the
+LiDAR panel shows within ~0.4 m of the drone is the drone itself),
+`NIDAR_CARTO_MIN_RANGE_M` (the map's own minimum, default 0.4). With the IMU:
 `NIDAR_MAP_IMU` (`auto` / `off`), `NIDAR_MAP_IMU_MIN_HZ` (default 30), and
 the LiDAR's position from the Pixhawk `NIDAR_LIDAR_X_M` / `_Y_M` / `_Z_M`
 (metres, x forward, y left, z up; default 0). `NIDAR_LIDAR_YAW_DEG` must be
@@ -413,10 +419,12 @@ Everything happens on the Jetson; the operator only presses START (and ABORT).
 | Failsafe | Action |
 |---|---|
 | ABORT, critical battery (14.0 V), FCU link lost, position stale, too high, SLAM lost > 6 s | **LAND where it is** |
-| low battery (14.5 V), > 23 m from the entry (geofence), time to turn back (be home by 15 min: explore while time left - 90 s > 1.5 x estimated return) | **return to the entry**, then land |
+| low battery (14.5 V for 3 s), > 23 m from the entry (geofence), **radio link to the GCS silent 15 s**, operator **RECALL**, time to turn back (be home by 15 min: explore while time left - 60 s > 1.2 x estimated return) | **return to the entry**, then land |
 | no way home at all (not even along the flown track) | land where it is |
 | past 15 min while returning | only a warning: keeps flying to the entry |
 | RC mode switch | mission stops commanding (pilot flies) |
+| mission program dies/hangs while flying | `mission_watchdog_node` requests **LAND** after 2.5 s |
+| LiDAR scan goes stale | hold position (SLAM lost > 6 s then lands) |
 
 Values are at the top of `missions/main_mission/mission.py` (`CONFIG` real,
 `CONFIG_SIM` simulator). The drone must be **placed facing into the arena**:
@@ -427,6 +435,12 @@ outside the entry).
 and needs the LiDAR and the map (7.3, 7.4) — START is refused without a
 fresh map and SLAM pose. **Not flown yet**: first run it props-off in
 `--dry-run`, then a short tethered test with a small explore budget.
+For that small-space practice (open area, mock maze) start with
+**`NIDAR_TEST=1 ./scripts/jetson/start_jetson.sh`**: same config but a 5 m
+geofence, 90 s of exploring and a 5 min flight limit (`CONFIG_TEST` in
+`missions/main_mission/mission.py`; the mission log says so at start). Never
+in the arena. If the LiDAR goes quiet in flight the mission holds, then
+LANDs after 3 s (`scan_lost_land_s`).
 Before it: **`EK3_RNG_USE_HGT = 70`** (with `EK3_SRC1_POSZ = 1`) on the
 Pixhawk so the EKF takes its height from the MTF-01 rangefinder indoors, not
 the drifting baro — `flight_params.py --apply` sets it (checks POSZ), the sim
@@ -527,7 +541,9 @@ pulling the battery. That is why:
 - **Every failsafe ends in LAND** (set by `flight_params.py --apply`):
   - **Jetson or MAVROS goes silent** (crash, power, cable) → the Pixhawk lands after 3 s on its own (`FS_GCS_ENABLE=5`, heartbeat from the Jetson's MAVROS = `SYSID_MYGCS`).
   - Battery low/critical → LAND. Position estimate (EKF) fails → LAND.
-- **Radio lost:** the mission still finishes its hover and lands; ABORT is unavailable until the link returns.
+- **Radio lost:** Hover still finishes and lands; the Main Mission flies back to the entry and lands after 15 s without the GCS. ABORT/RECALL are unavailable until the link returns.
+- **RECALL** (GCS button next to ABORT): the Main Mission stops exploring, flies back to the entry and lands there (the rulebook's "emergency recall"); for Hover / Motor Test it is the same as ABORT.
+- **Pixhawk geofence** (`flight_params.py --apply`): max 2 m altitude + 30 m circle -> LAND, a backstop if the Jetson's own geofence is gone.
 - **Optical flow orientation must be checked before flying** (section 11). A wrongly oriented flow sensor makes the drone accelerate away instead of holding still — with no RC there is no recovery except the tether.
 - The mission follows any LAND the Pixhawk starts by itself and never overrides it.
 - Don't run `mission_state_node` with this stack (it would arm on START by itself); the scripts refuse.
@@ -618,7 +634,7 @@ Current settings on this drone (ArduCopter 4.6.3):
 | Compass | built-in BMM150 (ID 331777) as priority 1, `COMPASS_USE=1` — **needs calibration** |
 | Checks / logging | `ARMING_CHECK=1` (untick "RC Channels" if no RC complains); `LOG_DISARMED=1` while bench testing → 0 for flight |
 | Battery (bench values) | `BATT_ARM_VOLT=13`, `BATT_LOW_VOLT=13.2`, `BATT_CRT_VOLT=12.8` — flight: 14.7 / 14.5 / 14.0 (`flight_params.py --apply`) |
-| Failsafes for flight (no RC) | `SYSID_MYGCS` = MAVROS system_id (1), `FS_GCS_ENABLE=5`, `FS_GCS_TIMEOUT=3`, `FS_EKF_ACTION=1`, `BATT_FS_LOW_ACT=1`, `BATT_FS_CRT_ACT=1`, `FS_THR_ENABLE=0` — all set by `flight_params.py --apply` |
+| Failsafes for flight (no RC) | `SYSID_MYGCS` = MAVROS system_id (1), `FS_GCS_ENABLE=5`, `FS_GCS_TIMEOUT=3`, `FS_EKF_ACTION=1`, `BATT_FS_LOW_ACT=0` (warn: the Main Mission flies home at 14.5 V itself), `BATT_FS_CRT_ACT=1`, `FS_THR_ENABLE=0`, `FENCE_ENABLE=1`, `FENCE_TYPE=3`, `FENCE_ALT_MAX=2`, `FENCE_RADIUS=30`, `FENCE_ACTION=2` — all set by `flight_params.py --apply` |
 
 Network: Jetson `eno1` 192.168.144.1/24 ↔ Pixhawk 192.168.144.14 (MAVLink
 UDP 14550). The Jetson address is set by `start_jetson.sh` each time (not

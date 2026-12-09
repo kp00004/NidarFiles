@@ -144,9 +144,18 @@ class TestFlight:
     def test_low_battery_returns_critical_lands(self):
         m = airborne()
         m.tick(4.0, flying(pos=(2.0, 0, 1.0), volts=14.3), seen(pose=(2.0, 0.0, 0.0)))
+        assert m.state == EXPLORING  # one low sample: a sag, not yet a return
+        m.tick(4.0 + CFG.low_battery_hold_s, flying(pos=(2.0, 0, 1.0), volts=14.3), seen(pose=(2.0, 0.0, 0.0)))
         assert m.state == RETURNING
         assert m.tick(5.0, flying(volts=13.9), seen()) == [Action("set_mode", LAND)]
         assert m.state == LANDING and m._outcome == FAILED
+
+    def test_a_short_battery_sag_does_not_send_it_home(self):
+        m = airborne()
+        m.tick(4.0, flying(pos=(2.0, 0, 1.0), volts=14.3), seen(pose=(2.0, 0.0, 0.0)))
+        m.tick(5.0, flying(pos=(2.0, 0, 1.0), volts=15.0), seen(pose=(2.0, 0.0, 0.0)))
+        m.tick(4.0 + CFG.low_battery_hold_s + 0.5, flying(pos=(2.0, 0, 1.0), volts=14.3), seen(pose=(2.0, 0.0, 0.0)))
+        assert "low battery" not in m.detail  # (the tiny test room may call itself mapped -- not the battery)
 
     def test_returning_lands_at_the_entry(self):
         m = airborne()
@@ -158,6 +167,35 @@ class TestFlight:
 
 
 class TestSafety:
+    def test_recall_while_exploring_flies_home(self):
+        m = airborne()
+        m.recall(4.0, flying(pos=(2.0, 0.0, 1.0)))
+        assert m.state == RETURNING
+        assert "RECALL" in m.detail
+        actions = m.tick(5.0, flying(pos=(0.1, 0.1, 1.0)), seen(pose=(0.1, 0.1, 0.0)))
+        assert actions == [Action("set_mode", LAND)]
+        assert m._outcome == COMPLETE
+
+    def test_recall_before_arming_is_an_abort(self):
+        m = MainMission(CFG)
+        m.start(0, snap(mode=GUIDED), seen())
+        assert m.recall(0.5, snap(mode=GUIDED)) == [Action("disarm")]
+        assert m.state == ABORTED
+
+    def test_radio_loss_while_exploring_flies_home(self):
+        m = airborne()
+        quiet = Perception(ROOM, 0.5, (2.0, 0.0, 0.0), 0.1, radio_age_s=CFG.radio_loss_return_s + 1)
+        m.tick(4.0, flying(pos=(2.0, 0.0, 1.0)), quiet)
+        assert m.state == RETURNING
+        assert "radio link" in m.detail
+
+    def test_radio_quiet_for_a_moment_or_unknown_keeps_exploring(self):
+        m = airborne()
+        m.tick(3.2, flying(pos=(0.5, 0.0, 1.0)), Perception(ROOM, 0.5, (0.5, 0.0, 0.0), 0.1, radio_age_s=3.0))
+        assert m.state == EXPLORING
+        m.tick(3.4, flying(pos=(0.5, 0.0, 1.0)), Perception(ROOM, 0.5, (0.5, 0.0, 0.0), 0.1, radio_age_s=None))
+        assert m.state == EXPLORING
+
     def test_abort_in_flight_lands_where_it_is(self):
         m = airborne()
         assert m.abort(4.0, flying()) == [Action("set_mode", LAND)]
@@ -178,6 +216,29 @@ class TestSafety:
         assert hold and hold[0].kind == "goto"
         assert m.tick(4.0 + CFG.slam_lost_land_s + 0.5, flying(), seen(age=9.0)) == [Action("set_mode", LAND)]
         assert m.state == LANDING
+
+    def test_lidar_quiet_holds_then_lands(self):
+        """A dead LiDAR with a still-fresh SLAM TF (Cartographer extrapolates)
+        must not hover until critical battery (review 2026-12-09)."""
+        m = airborne()
+        quiet = Perception(ROOM, 0.5, (0.0, 0.0, 0.0), 0.1, ((1.0, 0.0),), 2.0)
+        m.tick(4.0, flying(), quiet)
+        assert m.state == EXPLORING
+        assert m.tick(4.0 + CFG.scan_lost_land_s + 0.5, flying(), quiet) == [Action("set_mode", LAND)]
+        assert m.state == LANDING and "LiDAR" in m.detail
+
+    def test_lidar_back_before_timeout_keeps_exploring(self):
+        m = airborne()
+        m.tick(4.0, flying(), Perception(ROOM, 0.5, (0.0, 0.0, 0.0), 0.1, ((1.0, 0.0),), 2.0))
+        m.tick(5.0, flying(), Perception(ROOM, 0.5, (0.0, 0.0, 0.0), 0.1, ((1.0, 0.0),), 0.1))
+        m.tick(4.0 + CFG.scan_lost_land_s + 1.0, flying(), Perception(ROOM, 0.5, (0.0, 0.0, 0.0), 0.1, ((1.0, 0.0),), 0.1))
+        assert m.state in (EXPLORING, RETURNING) and "LiDAR" not in m.detail
+
+    def test_no_lidar_setup_never_lands_for_scan(self):
+        m = airborne()
+        m.tick(4.0, flying(), seen())
+        m.tick(4.0 + CFG.scan_lost_land_s + 1.0, flying(), seen())
+        assert m.state == EXPLORING
 
     def test_slam_recovers_before_timeout(self):
         m = airborne()
@@ -366,8 +427,11 @@ def test_scan_stop_shortens_a_step_into_a_wall():
     # rotated: drone facing +y, wall 0.7 m ahead of the LiDAR = map +y
     t = m._scan_stop(seen, 1.0, 1.0, math.pi / 2, (1.0, 1.6))
     assert abs(t[1] - (1.7 - m.config.follow.scan_stop_m)) < 1e-9
-    # stale scan: no change
-    assert m._scan_stop(Perception(scan_points=((0.7, 0.0),), scan_age_s=3.0), 0, 0, 0, (0.6, 0.0)) == (0.6, 0.0)
+    # stale scan: the guard is blind -- hold where it is (review 2026-12-04;
+    # it used to fly the full step on)
+    assert m._scan_stop(Perception(scan_points=((0.7, 0.0),), scan_age_s=3.0), 0, 0, 0, (0.6, 0.0)) == (0, 0)
+    # no LiDAR at all (scan never seen): unchanged
+    assert m._scan_stop(Perception(), 0, 0, 0, (0.6, 0.0)) == (0.6, 0.0)
 
 
 def pillar_room():
@@ -759,3 +823,15 @@ class TestExploreModeChoice:
         grid = replace(CFG, explore=replace(CFG.explore, explore_mode="grid"))
         assert m.start(5.0, flying(), seen(), config=grid) == []
         assert m.state == EXPLORING and m.config.explore.explore_mode == "frontier"
+
+
+def test_entry_is_the_launch_spot_not_where_the_climb_drifted():
+    from main_mission_logic import MainConfig, MainMission
+    m = MainMission(MainConfig())
+    m.start(0, snap(mode=GUIDED), seen(pose=(0.0, 0.0, 0.0)))
+    m.on_result(1.0, "arm", True, "ok")
+    m.on_result(1.1, "takeoff", True, "ok")
+    # climbed, drifted 0.3 m sideways on the way up
+    m.tick(3.0, snap(mode=GUIDED, armed=True, pos=(0.3, 0, 0.95)), seen(pose=(0.3, 0.0, 0.0)))
+    assert m.state == EXPLORING
+    assert (m._entry.x, m._entry.y) == (0.0, 0.0)

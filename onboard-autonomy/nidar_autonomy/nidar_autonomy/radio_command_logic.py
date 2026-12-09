@@ -53,7 +53,7 @@ class Readiness:
 
 @dataclass(frozen=True)
 class Decision:
-    forward: Optional[str]  # "start" / "abort" to publish on /gcs/command, or None
+    forward: Optional[str]  # "start" / "abort" / "recall" to publish on /gcs/command, or None
     mission_id: Optional[str]  # e.g. "hover" when forwarding a START
     result: int  # MAV_RESULT_*
     reason: int  # REASON_*
@@ -83,6 +83,10 @@ class CommandGate:
     def _evaluate(cmd: RadioCommand, readiness: Readiness) -> Decision:
         if cmd.command == "abort":
             return Decision("abort", None, MAV_RESULT_ACCEPTED, REASON_OK)
+        if cmd.command == "recall":
+            # like ABORT: always forwarded (the missions decide: the main
+            # mission flies home and lands, the others treat it as ABORT)
+            return Decision("recall", None, MAV_RESULT_ACCEPTED, REASON_OK)
 
         if cmd.protocol_version != PROTOCOL_VERSION:
             return Decision(None, None, MAV_RESULT_DENIED, REASON_BAD_PROTOCOL_VERSION)

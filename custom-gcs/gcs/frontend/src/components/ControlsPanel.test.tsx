@@ -19,7 +19,7 @@ const RADIO_UP: RadioStatusResponse = {
   last_command: null,
 };
 
-function accepted(command: "start" | "abort"): RadioCommandResponse {
+function accepted(command: "start" | "abort" | "recall"): RadioCommandResponse {
   return { status: "accepted", command, mission: command === "start" ? "hover" : null, nonce: 7, attempts: 1 };
 }
 
@@ -90,6 +90,18 @@ describe("ControlsPanel (Mission Control)", () => {
     expect(await screen.findByText(/Jetson ACCEPTED ABORT/)).toBeInTheDocument();
   });
 
+  it("RECALL calls postRecall and never touches ABORT", async () => {
+    const spy = vi.spyOn(api, "postRecall").mockResolvedValue(accepted("recall"));
+    const abortSpy = vi.spyOn(api, "postAbort").mockResolvedValue(accepted("abort"));
+    await renderReady();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "RECALL" }));
+    });
+    expect(spy).toHaveBeenCalled();
+    expect(abortSpy).not.toHaveBeenCalled();
+    expect(await screen.findByText(/Jetson ACCEPTED RECALL/)).toBeInTheDocument();
+  });
+
   it("a rejected START is shown as not accepted, with the Jetson's reason", async () => {
     vi.spyOn(api, "postMissionStart").mockRejectedValue(
       new Error("POST /api/mission/start failed: HTTP 409: Jetson REJECTED START: FCU_NOT_CONNECTED"),
@@ -148,9 +160,9 @@ describe("ControlsPanel (Mission Control)", () => {
     expect(await screen.findByText(/PORT COM5 NOT OPEN/)).toBeInTheDocument();
   });
 
-  it("has exactly two buttons -- no confirmation step before ABORT", async () => {
+  it("has exactly three buttons (START, ABORT, RECALL) -- no confirmation step before ABORT", async () => {
     await renderReady();
-    expect(screen.getAllByRole("button")).toHaveLength(2);
+    expect(screen.getAllByRole("button")).toHaveLength(3);
   });
 
   it("shows one readable status block: link, mission with state badge, detail, vehicle", async () => {

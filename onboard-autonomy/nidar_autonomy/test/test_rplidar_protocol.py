@@ -9,10 +9,12 @@ from nidar_autonomy.rplidar_protocol import (
     ScanParser,
     command,
     encode_node,
+    in_sector,
     laserscan_bins,
     motor_pwm_command,
     parse_descriptor,
     parse_info,
+    parse_sectors,
     sectors_from_laserscan,
 )
 
@@ -120,3 +122,25 @@ def test_bin_with_only_close_returns_is_never_no_return():
 def test_default_cutoff_keeps_old_behaviour():
     ranges = laserscan_bins([Point(10.2, 250, 40), Point(10.6, 3000, 40)])
     assert 0.25 in ranges and 3.0 not in ranges
+
+
+def test_self_mask_drops_the_drone_itself_but_not_a_close_wall():
+    # guard seen 45 deg clockwise (front-right) at 0.32 m; a wall straight
+    # ahead at 0.30 m. Vehicle frame counter-clockwise: front-right = -45.
+    pts = [Point(45.0, 320, 40), Point(0.0, 300, 40)]
+    ranges = laserscan_bins(pts, range_min_m=0.15, self_mask=[(-55.0, -35.0)], self_mask_range_m=0.4)
+    assert ranges[180] == 0.30  # the wall ahead is kept (inside the 0.40 m scan stop)
+    assert ranges[180 - 45] == 0.0  # the guard: below range_min, dropped by every consumer
+
+
+def test_self_mask_keeps_a_wall_beyond_the_guard_in_the_same_bin():
+    pts = [Point(45.0, 320, 40), Point(44.8, 900, 40)]
+    ranges = laserscan_bins(pts, range_min_m=0.15, self_mask=[(-55.0, -35.0)], self_mask_range_m=0.4)
+    assert ranges[180 - 45] == 0.9
+
+
+def test_sectors_parse_and_wrap():
+    assert parse_sectors("35:55, -55:-35") == [(35.0, 55.0), (-55.0, -35.0)]
+    assert parse_sectors("") == []
+    assert in_sector(180.0, (170.0, -170.0)) and in_sector(-175.0, (170.0, -170.0))
+    assert not in_sector(0.0, (170.0, -170.0))

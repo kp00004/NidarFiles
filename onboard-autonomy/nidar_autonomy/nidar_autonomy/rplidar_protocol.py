@@ -150,8 +150,28 @@ def encode_node(angle_deg: float, distance_mm: float, quality: int = 47, start: 
 # -- LaserScan (ROS) <-> radio sectors ----------------------------------------------
 
 
+def in_sector(deg: float, sector: Tuple[float, float]) -> bool:
+    """deg (any value) inside sector (from, to) in degrees, counter-clockwise
+    from `from` to `to` (to < from wraps through 180)."""
+    a = (deg + 180.0) % 360.0 - 180.0
+    lo, hi = ((sector[0] + 180.0) % 360.0 - 180.0, (sector[1] + 180.0) % 360.0 - 180.0)
+    return lo <= a <= hi if lo <= hi else (a >= lo or a <= hi)
+
+
+def parse_sectors(text: str) -> List[Tuple[float, float]]:
+    """'30:60,120:150' -> [(30, 60), (120, 150)]; '' -> []. ValueError if malformed."""
+    out = []
+    for part in (text or "").replace(" ", "").split(","):
+        if not part:
+            continue
+        a, b = part.split(":")
+        out.append((float(a), float(b)))
+    return out
+
+
 def laserscan_bins(
-    points: Sequence[Point], yaw_offset_deg: float = 0.0, bins: int = 360, range_min_m: float = 0.0
+    points: Sequence[Point], yaw_offset_deg: float = 0.0, bins: int = 360, range_min_m: float = 0.0,
+    self_mask: Sequence[Tuple[float, float]] = (), self_mask_range_m: float = 0.0,
 ) -> List[float]:
     """ROS sensor_msgs/LaserScan ranges (metres, inf = no return) for
     angle_min = -pi, increment = 2*pi/bins, COUNTER-clockwise from the
@@ -163,7 +183,15 @@ def laserscan_bins(
     closer returns keeps that close value -- which consumers drop as
     below range_min -- and NEVER becomes inf: "no return" would make SLAM
     clear free space along the ray (missing_data_ray_length) and erase real
-    obstacles."""
+    obstacles.
+
+    self_mask: sectors (vehicle frame, degrees counter-clockwise from the
+    nose, see in_sector) where the drone's own frame / prop guards are in
+    view; a return there closer than self_mask_range_m is the drone itself:
+    it counts as "below range_min" (published as 0.0, which every consumer
+    drops), so range_min itself can stay small and the near-wall guard keeps
+    seeing walls 0.15-0.4 m away everywhere else (review 2026-12-04: a 0.4 m
+    range_min equal to the 0.40 m scan stop blinded it inside 0.4 m)."""
     ranges = [math.inf] * bins
     close = [math.inf] * bins  # nearest return below range_min_m, per bin
     step = 360.0 / bins
@@ -173,6 +201,9 @@ def laserscan_bins(
         ccw = -(p.angle_deg + yaw_offset_deg)  # vehicle frame, counter-clockwise
         index = int(math.floor(((ccw + 180.0) % 360.0) / step)) % bins
         metres = p.distance_mm / 1000.0
+        if self_mask and metres < self_mask_range_m and any(in_sector(ccw, sec) for sec in self_mask):
+            close[index] = 0.0  # the drone itself
+            continue
         target = ranges if metres >= range_min_m else close
         if metres < target[index]:
             target[index] = metres
