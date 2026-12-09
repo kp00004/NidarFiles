@@ -1,7 +1,7 @@
 """Mission watchdog node: LAND if the flying mission program goes silent.
 
 See mission_watchdog_logic.py for the rule. Started by start_jetson.sh next
-to the missions (not in --dry-run: nothing can fly there).
+to the missions (also in --dry-run, where it never acts: nothing arms).
 """
 from __future__ import annotations
 

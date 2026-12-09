@@ -95,3 +95,12 @@ def test_real_lidar_sees_inside_the_scan_keep_out():
     f = FollowConfig()
     assert _start_jetson_default("LIDAR_MIN_RANGE_M") <= f.scan_stop_m - 0.15
     assert f.scan_min_range_m <= f.scan_stop_m - 0.15
+
+
+def test_small_space_test_config_is_opt_in_and_tight():
+    """NIDAR_TEST=1 (open-area practice, kp 2026-12-09): off by default, and
+    only the space/time limits differ from CONFIG."""
+    src = open(os.path.join(_HERE, "mission.py"), encoding="utf-8").read()
+    assert 'os.environ.get("NIDAR_TEST", "0") == "1"' in src
+    assert ("CONFIG_TEST = dataclasses.replace(CONFIG, geofence_m=5.0, "
+            "explore_budget_s=90.0, flight_limit_s=300.0)") in src

@@ -50,3 +50,21 @@ def test_a_mission_that_comes_back_clears_it():
     assert dog.check(3.0, True, "GUIDED")
     dog.status(3.2, MAIN, "exploring")
     assert not dog.check(3.6, True, "GUIDED")
+
+
+def test_a_dead_mission_is_forgotten_once_landed():
+    """Killed mid-flight, then disarmed: must not LAND the next flight
+    (of another mission) at take-off (review 2026-12-09)."""
+    dog = MissionWatchdog(stale_s=2.5)
+    dog.status(0.0, HOVER, "hovering")
+    assert dog.check(3.0, True, "GUIDED")
+    assert not dog.check(10.0, False, "LAND")  # landed + disarmed
+    dog.status(20.0, MAIN, "taking_off")
+    assert not dog.check(20.5, True, "GUIDED")
+
+
+def test_fcu_unknown_does_not_forget():
+    dog = MissionWatchdog(stale_s=2.5)
+    dog.status(0.0, MAIN, "exploring")
+    assert not dog.check(5.0, None, None)  # MAVROS hiccup mid-flight
+    assert dog.check(5.5, True, "GUIDED")

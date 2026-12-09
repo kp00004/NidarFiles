@@ -127,6 +127,14 @@ CONFIG = MainConfig(
     follow=FollowConfig(lookahead_m=0.5, yaw_mode="hold"),
 )
 
+# Small-space practice (open area / mock maze, hardware checklist Phases 4-5):
+# NIDAR_TEST=1 ./scripts/jetson/start_jetson.sh. Same as CONFIG except: 5 m
+# geofence (the arena geofence is 23 m), 90 s of exploring, then home, and a
+# 5 min flight limit for the dynamic turn-back. The Pixhawk fence (30 m, 2 m
+# high) stays as the backstop. kp 2026-12-09: only an open area to test in.
+TEST_MODE = os.environ.get("NIDAR_TEST", "0") == "1"
+CONFIG_TEST = dataclasses.replace(CONFIG, geofence_m=5.0, explore_budget_s=90.0, flight_limit_s=300.0)
+
 # ArduPilot SITL in the Gazebo maze (2 m corridors). The sim drone is the iris
 # resized to AirMouse (sim/tools/make_sim_world.py: 450 mm, 9 in props, no
 # guards) -> radius ~0.34 m: same clearances as the real drone, so the
@@ -196,7 +204,10 @@ class MainMissionNode(Node):
         super().__init__(f"{self._mission_id}_mission")
         # explore mode: the START's choice (GCS dropdown, radio param5) >
         # NIDAR_EXPLORE / --explore (explore_mode here) > frontier
-        self._base_config = CONFIG_SIM if sim else CONFIG
+        self._base_config = CONFIG_SIM if sim else (CONFIG_TEST if TEST_MODE else CONFIG)
+        if TEST_MODE and not sim:
+            self.get_logger().warning(f"[{_now()}] NIDAR_TEST=1: small-space TEST config "
+                                      "(geofence 5 m, explore 90 s, flight limit 300 s) -- not for the arena")
         self._default_explore = explore_mode
         self._start_explore = None  # explore_mode of the latest mission selection
         self._config = with_explore_mode(self._base_config, explore_mode)

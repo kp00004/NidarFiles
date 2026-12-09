@@ -193,6 +193,12 @@ class MainConfig:
     map_stale_s: float = 5.0
     slam_stale_s: float = 1.5
     slam_lost_land_s: float = 6.0
+    # The LiDAR went quiet (no fresh /scan) for this long while flying -> LAND.
+    # The near-wall guard holds position meanwhile (_scan_stop), but SLAM
+    # loss alone would not end that: Cartographer keeps stamping its TF with
+    # 'now' from its extrapolator, so the pose never looks stale and the drone
+    # would hover until critical battery (review 2026-12-09).
+    scan_lost_land_s: float = 3.0
     max_map_local_jump_m: float = 0.6  # map->local residual jump = a SLAM/flow fault (1.5 let a 1.45 m loop-closure jump steer the drone into a wall, Gazebo annex5 2026-11-25)
     # The SLAM pose lags the FCU's pose (LiDAR rate + scan matching), so while
     # the heading changes the two disagree: don't learn the transform then,
@@ -426,6 +432,7 @@ class MainMission:
         self._last_forgive = -math.inf
         self._map_wait_since: Optional[float] = None
         self._slam_lost_since: Optional[float] = None
+        self._scan_lost_since: Optional[float] = None  # LiDAR quiet since (it had sent scans)
         self._hold: Optional[Tuple[float, float, float]] = None  # local x, y, yaw while holding
         self._return_reason = ""
         self._shown_goal: Optional[Tuple[float, float]] = None
@@ -664,6 +671,16 @@ class MainMission:
 
     def _tick_navigate(self, now: float, snap: VehicleSnapshot, seen: Perception) -> List[Action]:
         c = self.config
+        # LiDAR quiet (it was sending scans): _scan_stop holds; land if it stays quiet
+        f = c.follow
+        if (f.scan_repulsion and seen.scan_points is not None and seen.scan_age_s is not None
+                and seen.scan_age_s > f.scan_max_age_s):
+            if self._scan_lost_since is None:
+                self._scan_lost_since = now
+            if now - self._scan_lost_since > c.scan_lost_land_s:
+                return self._land(now, f"LiDAR scan lost ({seen.scan_age_s:.1f} s) -- landing", FAILED)
+        else:
+            self._scan_lost_since = None
         # SLAM pose lost: hold where the FCU thinks it is, land if it stays lost
         if not self._slam_ok(seen) or not self._map_ok(seen):
             if self._slam_lost_since is None:
@@ -1008,7 +1025,7 @@ class MainMission:
             return target  # no LiDAR in this setup at all
         if seen.scan_age_s > f.scan_max_age_s:
             # the LiDAR went quiet: the near-wall guard is blind -- hold here
-            # rather than fly on (SLAM loss lands it if it stays quiet)
+            # rather than fly on (_tick_navigate lands it after scan_lost_land_s)
             return (x, y)
         cy, sy = math.cos(yaw), math.sin(yaw)
         pts = [(x + px * cy - py * sy, y + px * sy + py * cy) for px, py in seen.scan_points]

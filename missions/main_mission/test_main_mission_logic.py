@@ -217,6 +217,29 @@ class TestSafety:
         assert m.tick(4.0 + CFG.slam_lost_land_s + 0.5, flying(), seen(age=9.0)) == [Action("set_mode", LAND)]
         assert m.state == LANDING
 
+    def test_lidar_quiet_holds_then_lands(self):
+        """A dead LiDAR with a still-fresh SLAM TF (Cartographer extrapolates)
+        must not hover until critical battery (review 2026-12-09)."""
+        m = airborne()
+        quiet = Perception(ROOM, 0.5, (0.0, 0.0, 0.0), 0.1, ((1.0, 0.0),), 2.0)
+        m.tick(4.0, flying(), quiet)
+        assert m.state == EXPLORING
+        assert m.tick(4.0 + CFG.scan_lost_land_s + 0.5, flying(), quiet) == [Action("set_mode", LAND)]
+        assert m.state == LANDING and "LiDAR" in m.detail
+
+    def test_lidar_back_before_timeout_keeps_exploring(self):
+        m = airborne()
+        m.tick(4.0, flying(), Perception(ROOM, 0.5, (0.0, 0.0, 0.0), 0.1, ((1.0, 0.0),), 2.0))
+        m.tick(5.0, flying(), Perception(ROOM, 0.5, (0.0, 0.0, 0.0), 0.1, ((1.0, 0.0),), 0.1))
+        m.tick(4.0 + CFG.scan_lost_land_s + 1.0, flying(), Perception(ROOM, 0.5, (0.0, 0.0, 0.0), 0.1, ((1.0, 0.0),), 0.1))
+        assert m.state in (EXPLORING, RETURNING) and "LiDAR" not in m.detail
+
+    def test_no_lidar_setup_never_lands_for_scan(self):
+        m = airborne()
+        m.tick(4.0, flying(), seen())
+        m.tick(4.0 + CFG.scan_lost_land_s + 1.0, flying(), seen())
+        assert m.state == EXPLORING
+
     def test_slam_recovers_before_timeout(self):
         m = airborne()
         m.tick(4.0, flying(), seen(age=9.0))

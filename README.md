@@ -435,6 +435,12 @@ outside the entry).
 and needs the LiDAR and the map (7.3, 7.4) — START is refused without a
 fresh map and SLAM pose. **Not flown yet**: first run it props-off in
 `--dry-run`, then a short tethered test with a small explore budget.
+For that small-space practice (open area, mock maze) start with
+**`NIDAR_TEST=1 ./scripts/jetson/start_jetson.sh`**: same config but a 5 m
+geofence, 90 s of exploring and a 5 min flight limit (`CONFIG_TEST` in
+`missions/main_mission/mission.py`; the mission log says so at start). Never
+in the arena. If the LiDAR goes quiet in flight the mission holds, then
+LANDs after 3 s (`scan_lost_land_s`).
 Before it: **`EK3_RNG_USE_HGT = 70`** (with `EK3_SRC1_POSZ = 1`) on the
 Pixhawk so the EKF takes its height from the MTF-01 rangefinder indoors, not
 the drifting baro — `flight_params.py --apply` sets it (checks POSZ), the sim

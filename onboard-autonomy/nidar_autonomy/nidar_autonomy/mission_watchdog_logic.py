@@ -33,6 +33,11 @@ class MissionWatchdog:
 
     def check(self, now: float, armed: Optional[bool], mode: Optional[str]) -> bool:
         """True = request LAND now."""
+        if armed is False:
+            # on the ground: forget states of missions that stopped
+            # publishing (killed mid-flight earlier), or they would LAND the
+            # next flight right after take-off. Live ones re-report in 0.5 s.
+            self._last = {t: v for t, v in self._last.items() if now - v[0] <= self.stale_s}
         if not armed or mode != "GUIDED":
             self._last_land_at = None
             return False
