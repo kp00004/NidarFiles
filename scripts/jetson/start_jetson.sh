@@ -191,6 +191,11 @@ if $LIDAR || [ "$USB_SERIAL_COUNT" -gt 1 ]; then
         say "radio -> $RADIO_PORT (the USB serial port that is not the LiDAR)"
       else
         say "WARNING: only the LiDAR is plugged in -- no USB serial port left for the radio"
+        # never let the radio node fall back to /dev/ttyUSB0: that IS the LiDAR
+        # (2026-12-10 bench: both opened it, the radio node ate the scan data and
+        # lidar_node published 0 scans). The radio's by-id path stays, so a radio
+        # plugged in later is still picked up.
+        RADIO_FALLBACK_PORT="/dev/nidar-no-radio-port"
       fi
     fi
   fi

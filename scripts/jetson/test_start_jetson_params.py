@@ -79,3 +79,11 @@ def test_numbers_become_ros_doubles(value):
 @pytest.mark.parametrize("value", ["", "abc", "270deg", "1e3", "2.", ".5", "nan"])
 def test_non_numbers_are_refused(value):
     assert _ros_double(value).returncode != 0
+
+
+def test_lidar_only_never_gives_the_radio_the_lidar_port():
+    """Only the LiDAR plugged in: the radio node's fallback must not stay
+    /dev/ttyUSB0 (= the LiDAR). Bench 2026-12-10: it stole the scan data."""
+    src = _read(SCRIPT)
+    branch = src.split("only the LiDAR is plugged in", 1)[1].split("fi", 1)[0]
+    assert 'RADIO_FALLBACK_PORT="/dev/nidar-no-radio-port"' in branch
