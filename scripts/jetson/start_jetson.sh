@@ -33,6 +33,10 @@
 #                                parameters (bench only; refused while armed)
 #   start_jetson.sh --dry-run    radio node ACKs and logs but publishes nothing;
 #                                nothing can arm. Use for the first radio test.
+# MTF-01 flow/rangefinder wired to the JETSON (not the Pixhawk), e.g. on the
+# 40-pin header UART:  NIDAR_MTF01_PORT=/dev/ttyTHS1 start_jetson.sh
+#   mtf01_bridge_node forwards its MAVLink to the Pixhawk through MAVROS.
+#   Unset (default) = the MTF-01 is on a Pixhawk port, nothing extra runs.
 # Options combine, e.g. --dry-run --no-map. (--lidar / --map are still
 # accepted; they are the default now.)
 #
@@ -88,6 +92,9 @@ MAP_IMU_MIN_HZ="${NIDAR_MAP_IMU_MIN_HZ:-30}"
 LIDAR_X_M="${NIDAR_LIDAR_X_M:-0}"
 LIDAR_Y_M="${NIDAR_LIDAR_Y_M:-0}"
 LIDAR_Z_M="${NIDAR_LIDAR_Z_M:-0}"
+# MTF-01 on a Jetson serial port (see the usage above). Empty = on the Pixhawk.
+MTF01_PORT="${NIDAR_MTF01_PORT:-}"
+MTF01_BAUD="${NIDAR_MTF01_BAUD:-115200}"
 
 DRY_RUN=false
 SETUP=false
@@ -205,7 +212,7 @@ fi
 # Leftovers hold the radio/LiDAR ports (the probe then reports "no RPLIDAR
 # answered") and a second radio_command_node would fight over the radio.
 # MAVROS is not in this list: it is reused on purpose.
-OURS='lib/nidar_autonomy/(radio_command_node|lidar_node|command_node|heartbeat_node)|missions/(hover|motor_test|main_mission)/mission\.py|cartographer_(node|occupancy_grid_node)|static_transform_publisher.*laser'
+OURS='lib/nidar_autonomy/(radio_command_node|lidar_node|command_node|heartbeat_node|mtf01_bridge_node)|missions/(hover|motor_test|main_mission)/mission\.py|cartographer_(node|occupancy_grid_node)|static_transform_publisher.*laser'
 if pgrep -f "$OURS" >/dev/null; then
   say "STOP: parts of an earlier stack are still running:"
   pgrep -af "$OURS" | sed 's/^/    /'
@@ -252,6 +259,24 @@ say "MAVROS connected"
 fi
 
 [ -e "$RADIO_PORT" ] || [ -e "$RADIO_FALLBACK_PORT" ] || say "WARNING: radio not found ($RADIO_PORT / $RADIO_FALLBACK_PORT) -- radio node will keep retrying"
+
+# -- MTF-01 on the Jetson (optional) ----------------------------------------------
+# Runs in --dry-run too: it only forwards sensor data, it never commands.
+MTF01=false
+if [ -n "$MTF01_PORT" ]; then
+  if $NO_FCU; then
+    say "WARNING: NIDAR_MTF01_PORT set but --no-fcu: no Pixhawk to feed -- MTF-01 bridge not started"
+  elif [ ! -e "$MTF01_PORT" ]; then
+    fail "NIDAR_MTF01_PORT=$MTF01_PORT does not exist (header UART on the Orin Nano is /dev/ttyTHS1)"
+  elif [ ! -r "$MTF01_PORT" ] || [ ! -w "$MTF01_PORT" ]; then
+    fail "no access to $MTF01_PORT -- add yourself to dialout: sudo usermod -aG dialout \$USER, then log in again"
+  else
+    run mtf01_bridge ros2 run nidar_autonomy mtf01_bridge_node --ros-args \
+      -p "serial_port:=$MTF01_PORT" -p "baud:=$MTF01_BAUD"
+    MTF01=true
+    say "MTF-01 on the Jetson ($MTF01_PORT): the Pixhawk's flow now depends on the Jetson -- RC pilot required"
+  fi
+fi
 
 # -- onboard-autonomy nodes -------------------------------------------------------
 run command_node ros2 run nidar_autonomy command_node
@@ -339,6 +364,7 @@ say "Ctrl+C stops everything. Following radio + mission logs:"
 say "-------------------------------------------------------------------"
 LOGS=("$LOG_DIR/radio_command_node.log" "$LOG_DIR/hover_mission.log" "$LOG_DIR/motor_test_mission.log" "$LOG_DIR/main_mission.log")
 $LIDAR && LOGS+=("$LOG_DIR/lidar_node.log")
+$MTF01 && LOGS+=("$LOG_DIR/mtf01_bridge.log")
 $MAP && LOGS+=("$LOG_DIR/cartographer.log")
 tail -n +1 -F "${LOGS[@]}" &
 PIDS+=($!)

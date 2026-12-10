@@ -628,6 +628,7 @@ Current settings on this drone (ArduCopter 4.6.3):
 | Group | Parameters |
 |---|---|
 | MTF-01 on TELEM1 | `SERIAL1_PROTOCOL=1`, `SERIAL1_BAUD=115`, `SERIAL1_OPTIONS=1024`; sensor set to `Mav_APM`, `mav_id 200` via MicoAssistant (ArduPilot serial passthrough: `SERIAL_PASS2=1`, `SERIAL_PASSTIMO=120`, then back to `-1`) |
+| MTF-01 on the JETSON instead (Pixhawk ports unusable, 2026-12-10) | Orin Nano 40-pin header: pin 2 5V -> VCC, pin 6 GND, pin 8 TX -> sensor RX, pin 10 RX <- sensor TX = `/dev/ttyTHS1` @115200. Start with `NIDAR_MTF01_PORT=/dev/ttyTHS1 ./scripts/jetson/start_jetson.sh`: `mtf01_bridge_node` forwards OPTICAL_FLOW + DISTANCE_SENSOR to `/uas1/mavlink_sink` -> MAVROS -> Pixhawk. Pixhawk params unchanged (`FLOW_TYPE=5`, `RNGFND1_TYPE=10`); the `SERIAL1_*` row above no longer applies. Log line every 5 s: `mtf01 ok: flow N Hz (quality Q), range N Hz (D m)`. **Safety:** the Jetson is now in the position chain -- Jetson/bridge dies = no flow = only Stabilize/AltHold; fly with the RC pilot (`--rc` params). |
 | Optical flow / rangefinder | `FLOW_TYPE=5`, `RNGFND1_TYPE=10`, `RNGFND1_ORIENT=25`, `RNGFND1_MIN_CM=1`, `RNGFND1_MAX_CM=800`, `RNGFND1_GNDCLEAR=25` (cm, sensor height when landed) |
 | EKF (no GPS) | `EK3_SRC1_POSXY=0`, `EK3_SRC1_VELXY=5`, `EK3_SRC1_POSZ=1`, `EK3_SRC1_VELZ=0`, `EK3_SRC1_YAW=1`, `EK3_SRC_OPTIONS=0`; origin set by the Jetson |
 | GPS | `GPS1_TYPE=0`, `GPS2_TYPE=0` (no GPS fitted) |

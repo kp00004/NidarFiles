@@ -42,6 +42,9 @@ FCU_STATUSTEXT_TOPIC = "/mavros/statustext/recv"
 # Every MAVLink message MAVROS receives from the FCU, raw (mavros_msgs/Mavlink,
 # best effort). radio_command_node takes DISTANCE_SENSOR (rangefinder) from it.
 FCU_RAW_MAVLINK_TOPIC = "/uas1/mavlink_source"
+# The other direction: raw MAVLink the MAVROS router sends on to the FCU.
+# mtf01_bridge_node publishes the MTF-01's flow/rangefinder messages here.
+FCU_RAW_MAVLINK_SINK_TOPIC = "/uas1/mavlink_sink"
 SCAN_TOPIC = "/scan"
 
 # Localization: a future SLAM pipeline's pose estimate, fed back to the FCU's

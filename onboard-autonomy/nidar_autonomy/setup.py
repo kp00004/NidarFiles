@@ -34,6 +34,7 @@ setup(
             "radio_command_node = nidar_autonomy.radio_command_node:main",
             "lidar_node = nidar_autonomy.lidar_node:main",
             "mission_watchdog_node = nidar_autonomy.mission_watchdog_node:main",
+            "mtf01_bridge_node = nidar_autonomy.mtf01_bridge_node:main",
         ],
     },
 )
