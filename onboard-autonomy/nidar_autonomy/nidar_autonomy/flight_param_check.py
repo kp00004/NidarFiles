@@ -7,8 +7,8 @@ through MAVROS.
 Every automatic failsafe ends in LAND:
 
   - Jetson / MAVROS goes silent -> LAND. ArduPilot's GCS failsafe watches
-    heartbeats from system SYSID_MYGCS; MAVROS on the Jetson sends one
-    every second as its own system id, so SYSID_MYGCS must equal MAVROS's
+    heartbeats from system MAV_GCS_SYSID (SYSID_MYGCS before ArduCopter 4.6); MAVROS on the Jetson sends one
+    every second as its own system id, so MAV_GCS_SYSID must equal MAVROS's
     system_id and FS_GCS_ENABLE = 5 (always LAND).
   - Battery low / critical -> LAND.
   - EKF (position estimate) failure -> LAND.
@@ -26,6 +26,7 @@ above:
   - Jetson silent while the pilot is flying -> the pilot keeps control
     (FS_OPTIONS bit 16); in GUIDED it still lands.
   - The mode switch positions get Stabilize / AltHold / Loiter.
+  - The ELRS receiver is on TELEM2 (SERIAL2_PROTOCOL = 23 CRSF, RSSI_TYPE = 3).
 
 "apply" rules have a value the tool can set; "check" rules are only
 reported (they depend on calibration or on choices made in Mission
@@ -73,7 +74,7 @@ def _equal(a: float, b: float) -> bool:
 def rules(mavros_system_id: int, rc: bool = False) -> List[Rule]:
     return [
         # -- Jetson-loss failsafe --
-        Rule("SYSID_MYGCS", "Pixhawk treats the Jetson (MAVROS) as its ground station", float(mavros_system_id)),
+        Rule("MAV_GCS_SYSID", "Pixhawk treats the Jetson (MAVROS) as its ground station", float(mavros_system_id)),
         Rule("FS_GCS_ENABLE", "Jetson/MAVROS silent -> LAND", float(FS_GCS_LAND)),
         Rule("FS_GCS_TIMEOUT", "seconds of Jetson silence before LAND", 3.0),
         # -- other failsafes -> LAND --
@@ -112,7 +113,8 @@ def rules(mavros_system_id: int, rc: bool = False) -> List[Rule]:
              ok=lambda v: v != 0, expected_text="not 0"),
         Rule("FLOW_TYPE", "MTF-01 optical flow over MAVLink", ok=lambda v: _equal(v, 5), expected_text="5"),
         Rule("RNGFND1_TYPE", "MTF-01 rangefinder over MAVLink", ok=lambda v: _equal(v, 10), expected_text="10"),
-        Rule("RNGFND1_MAX_CM", "rangefinder max range in cm (8 m)", ok=lambda v: v >= 400, expected_text=">= 400"),
+        Rule("RNGFND1_MAX", "rangefinder max range in metres (8 m; 4.6 name, was RNGFND1_MAX_CM)",
+             ok=lambda v: v >= 4, expected_text=">= 4"),
         Rule("RNGFND1_ORIENT", "rangefinder pointing down", ok=lambda v: _equal(v, 25), expected_text="25"),
         Rule("EK3_SRC1_POSXY", "no GPS position", ok=lambda v: _equal(v, 0), expected_text="0"),
         Rule("EK3_SRC1_VELXY", "horizontal velocity from optical flow", ok=lambda v: _equal(v, 5), expected_text="5"),
@@ -123,12 +125,19 @@ def rules(mavros_system_id: int, rc: bool = False) -> List[Rule]:
         Rule("COMPASS_USE", "compass in use (and calibrated!)", ok=lambda v: _equal(v, 1), expected_text="1"),
         Rule("GPS1_TYPE", "no GPS fitted", ok=lambda v: _equal(v, 0), expected_text="0"),
         Rule("GPS2_TYPE", "no GPS fitted", ok=lambda v: _equal(v, 0), expected_text="0"),
+        # -- MTF-01 on the GPS2 port (= SERIAL4 on the Pixhawk 6X), MAVLink 115200 --
+        Rule("SERIAL4_PROTOCOL", "GPS2 port = MAVLink (MTF-01 flow + rangefinder)", 1.0),
+        Rule("SERIAL4_BAUD", "GPS2 port 115200 (MTF-01)", 115.0),
+        Rule("SERIAL4_OPTIONS", "GPS2 port options for the MTF-01 (MicoAir setting)", 1024.0),
     ]
 
 
 def _rc_rules() -> List[Rule]:
     """Extra rules when an RC safety pilot is on board."""
     return [
+        # ELRS receiver (CRSF) on TELEM2 = SERIAL2: TX->RX, RX->TX, 5V, GND
+        Rule("SERIAL2_PROTOCOL", "TELEM2 = ELRS receiver (CRSF)", 23.0),
+        Rule("RSSI_TYPE", "link quality from the ELRS receiver (CRSF)", 3.0),
         # Jetson dies while the pilot flies -> pilot keeps control (GUIDED still lands)
         Rule("FS_OPTIONS", "Jetson silent while the pilot flies -> pilot keeps control",
              ok=lambda v: (int(v) & FS_OPT_PILOT_KEEPS_CONTROL) != 0, expected_text="bit 16",

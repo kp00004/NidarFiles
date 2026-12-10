@@ -196,7 +196,7 @@ Look for `OK:` lines: radio port, `dialout`, ModemManager inactive, `eno1` addre
 ~/NidarFiles/scripts/jetson/flight_params.py --apply    # set all FIX items (refused while armed), then reboot the Pixhawk
 ```
 It checks everything a no-RC flight needs: Jetson silent → LAND
-(`SYSID_MYGCS`, `FS_GCS_ENABLE=5`, `FS_GCS_TIMEOUT=3`), battery/EKF
+(`MAV_GCS_SYSID`, `FS_GCS_ENABLE=5`, `FS_GCS_TIMEOUT=3`), battery/EKF
 failsafe → LAND (low battery only warns: the Main Mission flies home itself), Pixhawk geofence, flight battery limits (14.7/14.5/14.0 V), `LOG_DISARMED=0`,
 and the optical-flow/EKF setup. **CHECK** items it won't change (e.g.
 `ARMING_CHECK`, sensor settings) — fix those in Mission Planner. It ends with
@@ -539,7 +539,7 @@ pulling the battery. That is why:
 - Every flight is **tethered** (short rope to a heavy weight, so it can't climb above ~1 m or drift far) or inside a net. People stay behind the drone and out of reach. One person on the laptop, finger on **ABORT**.
 - **Low and short:** 0.5 m for 10 s. The mission lands by itself if it climbs above 1.0 m, drifts more than 0.75 m, loses position, or can't reach the height in 15 s.
 - **Every failsafe ends in LAND** (set by `flight_params.py --apply`):
-  - **Jetson or MAVROS goes silent** (crash, power, cable) → the Pixhawk lands after 3 s on its own (`FS_GCS_ENABLE=5`, heartbeat from the Jetson's MAVROS = `SYSID_MYGCS`).
+  - **Jetson or MAVROS goes silent** (crash, power, cable) → the Pixhawk lands after 3 s on its own (`FS_GCS_ENABLE=5`, heartbeat from the Jetson's MAVROS = `MAV_GCS_SYSID`).
   - Battery low/critical → LAND. Position estimate (EKF) fails → LAND.
 - **Radio lost:** Hover still finishes and lands; the Main Mission flies back to the entry and lands after 15 s without the GCS. ABORT/RECALL are unavailable until the link returns.
 - **RECALL** (GCS button next to ABORT): the Main Mission stops exploring, flies back to the entry and lands there (the rulebook's "emergency recall"); for Hover / Motor Test it is the same as ABORT.
@@ -603,7 +603,7 @@ change the magnetic field — calibrate after assembly, never before).
 | `REJECTED: FCU_NOT_CONNECTED` | MAVROS not connected: Ethernet cable, `ping 192.168.144.14`, `mavros.log` |
 | `REJECTED: MISSION_BUSY` | a mission is still running — wait or ABORT |
 | `Pixhawk not connected (no FCU telemetry)` | MAVROS lost the Pixhawk (rebooted? cable?) — `check_jetson.sh` |
-| `PreArm: Need Position Estimate` | optical flow not usable: light + texture under the drone; `RNGFND1_MAX_CM` must be 800 (not 8) |
+| `PreArm: Need Position Estimate` | optical flow not usable: light + texture under the drone; `RNGFND1_MAX` must be 8 (metres, 4.6 name; was `RNGFND1_MAX_CM` 800) |
 | EKF `started relative aiding` / `stopped aiding` repeating | same as above |
 | `PreArm: Check mag field` / `mag anomaly` | compass not calibrated or metal nearby — calibrate (section 11) |
 | `PreArm: Compass not healthy` | compass priority points at a missing compass — Mission Planner → Compass → Remove Missing |
@@ -619,7 +619,7 @@ change the magnetic field — calibrate after assembly, never before).
 | Windows: script "cannot be loaded … disabled on this system" | use `powershell -ExecutionPolicy Bypass -File …` as shown |
 | `PreArm: RC not calibrated` / `RC not found` / `Throttle below failsafe` | no RC in this setup: `ARMING_CHECK` → untick only "RC Channels"; `FS_THR_ENABLE=0` |
 | `flight_params.py`: `UNKNOWN` items | MAVROS hasn't loaded the parameter list yet — wait ~30 s after `MAVROS connected` and run again |
-| Pixhawk didn't LAND when the Jetson stopped (step 9) | `SYSID_MYGCS` must equal MAVROS `system_id` (the script prints it); `FS_GCS_ENABLE=5`; Pixhawk rebooted after setting |
+| Pixhawk didn't LAND when the Jetson stopped (step 9) | `MAV_GCS_SYSID` (`SYSID_MYGCS` before 4.6) must equal MAVROS `system_id` (the script prints it); `FS_GCS_ENABLE=5`; Pixhawk rebooted after setting |
 
 ## 13. Pixhawk configuration
 
@@ -638,7 +638,8 @@ Current settings on this drone (ArduCopter 4.6.3):
 | Compass | built-in BMM150 (ID 331777) as priority 1, `COMPASS_USE=1` — **needs calibration** |
 | Checks / logging | `ARMING_CHECK=1` (untick "RC Channels" if no RC complains); `LOG_DISARMED=1` while bench testing → 0 for flight |
 | Battery (bench values) | `BATT_ARM_VOLT=13`, `BATT_LOW_VOLT=13.2`, `BATT_CRT_VOLT=12.8` — flight: 14.7 / 14.5 / 14.0 (`flight_params.py --apply`) |
-| Failsafes for flight (no RC) | `SYSID_MYGCS` = MAVROS system_id (1), `FS_GCS_ENABLE=5`, `FS_GCS_TIMEOUT=3`, `FS_EKF_ACTION=1`, `BATT_FS_LOW_ACT=0` (warn: the Main Mission flies home at 14.5 V itself), `BATT_FS_CRT_ACT=1`, `FS_THR_ENABLE=0`, `FENCE_ENABLE=1`, `FENCE_TYPE=3`, `FENCE_ALT_MAX=2`, `FENCE_RADIUS=30`, `FENCE_ACTION=2` — all set by `flight_params.py --apply` |
+| Failsafes for flight (no RC) | `MAV_GCS_SYSID` = MAVROS system_id (1), `FS_GCS_ENABLE=5`, `FS_GCS_TIMEOUT=3`, `FS_EKF_ACTION=1`, `BATT_FS_LOW_ACT=0` (warn: the Main Mission flies home at 14.5 V itself), `BATT_FS_CRT_ACT=1`, `FS_THR_ENABLE=0`, `FENCE_ENABLE=1`, `FENCE_TYPE=3`, `FENCE_ALT_MAX=2`, `FENCE_RADIUS=30`, `FENCE_ACTION=2` — all set by `flight_params.py --apply` |
+| **RC safety pilot (ELRS)** — `flight_params.py --rc --apply` | ELRS receiver on **TELEM2**: `SERIAL2_PROTOCOL=23` (CRSF), `RSSI_TYPE=3`; RC lost → LAND `FS_THR_ENABLE=3`; Jetson silent while the pilot flies → pilot keeps control `FS_OPTIONS` bit 16; mode switch `FLTMODE1=0` Stabilize / `FLTMODE4=2` AltHold / `FLTMODE6=5` Loiter on `FLTMODE_CH` (5-16, match the transmitter); checked: `RC3_MIN` 800-1200 after radio calibration. Wiring: receiver TX → TELEM2 RX, RX → TX, 5V, GND. After setting: reboot, bind, calibrate radio |
 
 Network: Jetson `eno1` 192.168.144.1/24 ↔ Pixhawk 192.168.144.14 (MAVLink
 UDP 14550). The Jetson address is set by `start_jetson.sh` each time (not

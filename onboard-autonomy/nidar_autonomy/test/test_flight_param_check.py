@@ -2,10 +2,10 @@
 from nidar_autonomy.flight_param_check import evaluate, names, report
 
 GOOD = {
-    "SYSID_MYGCS": 1, "FS_GCS_ENABLE": 5, "FS_GCS_TIMEOUT": 3.0, "FS_EKF_ACTION": 1,
+    "MAV_GCS_SYSID": 1, "FS_GCS_ENABLE": 5, "FS_GCS_TIMEOUT": 3.0, "FS_EKF_ACTION": 1,
     "BATT_FS_LOW_ACT": 0, "BATT_FS_CRT_ACT": 1, "FS_THR_ENABLE": 0,
     "BATT_ARM_VOLT": 14.7, "BATT_LOW_VOLT": 14.5, "BATT_CRT_VOLT": 14.0, "LOG_DISARMED": 0,
-    "ARMING_CHECK": 44470, "FLOW_TYPE": 5, "RNGFND1_TYPE": 10, "RNGFND1_MAX_CM": 800,
+    "ARMING_CHECK": 44470, "FLOW_TYPE": 5, "RNGFND1_TYPE": 10, "RNGFND1_MAX": 8, "SERIAL4_PROTOCOL": 1, "SERIAL4_BAUD": 115, "SERIAL4_OPTIONS": 1024,
     "RNGFND1_ORIENT": 25, "EK3_SRC1_POSXY": 0, "EK3_SRC1_VELXY": 5, "EK3_SRC1_YAW": 1,
     "EK3_SRC_OPTIONS": 0, "COMPASS_USE": 1, "GPS1_TYPE": 0, "GPS2_TYPE": 0,
     "EK3_RNG_USE_HGT": 70, "EK3_SRC1_POSZ": 1,
@@ -33,10 +33,10 @@ def test_float_rounding_from_the_fcu_is_accepted():
 
 
 def test_bench_values_from_today_need_fixing():
-    values = dict(GOOD, SYSID_MYGCS=255, FS_GCS_ENABLE=0, BATT_FS_LOW_ACT=1, BATT_FS_CRT_ACT=0,
+    values = dict(GOOD, MAV_GCS_SYSID=255, FS_GCS_ENABLE=0, BATT_FS_LOW_ACT=1, BATT_FS_CRT_ACT=0,
                   FS_EKF_ACTION=0, BATT_ARM_VOLT=13.0, BATT_LOW_VOLT=13.2, BATT_CRT_VOLT=12.8, LOG_DISARMED=1)
     r = by_name(evaluate(values, 1))
-    assert r["SYSID_MYGCS"].fix == 1.0
+    assert r["MAV_GCS_SYSID"].fix == 1.0
     assert r["FS_GCS_ENABLE"].fix == 5.0
     assert r["BATT_ARM_VOLT"].fix == 14.7
     assert r["LOG_DISARMED"].fix == 0.0
@@ -44,14 +44,14 @@ def test_bench_values_from_today_need_fixing():
 
 
 def test_sysid_follows_mavros():
-    r = by_name(evaluate(dict(GOOD, SYSID_MYGCS=1), mavros_system_id=255))
-    assert not r["SYSID_MYGCS"].ok and r["SYSID_MYGCS"].fix == 255.0
+    r = by_name(evaluate(dict(GOOD, MAV_GCS_SYSID=1), mavros_system_id=255))
+    assert not r["MAV_GCS_SYSID"].ok and r["MAV_GCS_SYSID"].fix == 255.0
 
 
 def test_check_only_rules_are_never_auto_fixed():
-    values = dict(GOOD, ARMING_CHECK=0, RNGFND1_MAX_CM=8, COMPASS_USE=0)
+    values = dict(GOOD, ARMING_CHECK=0, RNGFND1_MAX=0.8, COMPASS_USE=0)
     r = by_name(evaluate(values, 1))
-    for name in ("ARMING_CHECK", "RNGFND1_MAX_CM", "COMPASS_USE"):
+    for name in ("ARMING_CHECK", "RNGFND1_MAX", "COMPASS_USE"):
         assert not r[name].ok and r[name].fix is None
 
 
@@ -66,7 +66,7 @@ def test_missing_values_are_unknown_not_fixed():
 # -- RC safety pilot (--rc) --
 
 GOOD_RC = dict(GOOD, FS_THR_ENABLE=3, FS_OPTIONS=16, FLTMODE1=0, FLTMODE4=2, FLTMODE6=5,
-               FLTMODE_CH=5, RC3_MIN=982)
+               FLTMODE_CH=5, RC3_MIN=982, SERIAL2_PROTOCOL=23, RSSI_TYPE=3)
 
 
 def test_rc_rules_cover_the_good_rc_set():
@@ -134,3 +134,15 @@ def test_low_battery_does_not_land_under_the_missions_return():
     r = by_name(evaluate(dict(GOOD, BATT_FS_LOW_ACT=1), 1))
     assert not r["BATT_FS_LOW_ACT"].ok and r["BATT_FS_LOW_ACT"].fix == 0.0
     assert by_name(evaluate(GOOD, 1))["BATT_FS_CRT_ACT"].ok
+
+
+def test_elrs_on_telem2_is_set_with_rc():
+    r = by_name(evaluate(dict(GOOD_RC, SERIAL2_PROTOCOL=2, RSSI_TYPE=0), 1, rc=True))
+    assert not r["SERIAL2_PROTOCOL"].ok and r["SERIAL2_PROTOCOL"].fix == 23.0
+    assert not r["RSSI_TYPE"].ok and r["RSSI_TYPE"].fix == 3.0
+    assert "SERIAL2_PROTOCOL" not in names(rc=False)  # no receiver -> TELEM2 left alone
+
+
+def test_mtf01_on_gps2_port():
+    r = by_name(evaluate(dict(GOOD, SERIAL4_PROTOCOL=5), 1))["SERIAL4_PROTOCOL"]
+    assert not r.ok and r.fix == 1.0

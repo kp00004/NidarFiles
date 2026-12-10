@@ -123,7 +123,7 @@ def main() -> int:
             print("STOP: could not read parameters from MAVROS (/mavros/param) -- is the parameter list loaded yet?")
             return 2
         results = evaluate({n: v for n, (v, _) in values.items()}, sysid, args.rc)
-        print(f"MAVROS system_id = {sysid} (the Pixhawk's SYSID_MYGCS must match)\n")
+        print(f"MAVROS system_id = {sysid} (the Pixhawk's MAV_GCS_SYSID must match)\n")
         print(report(results, args.rc))
 
         fixes = [r for r in results if r.fix is not None]
