@@ -550,7 +550,7 @@ pulling the battery. That is why:
 
 ### 10.1 With an RC safety pilot (recommended)
 
-A transmitter + ELRS receiver (on the Pixhawk's **TELEM2**, CRSF) lets a pilot take over:
+A transmitter + ELRS receiver (**SBUS** output into the Pixhawk's **RC IN**) lets a pilot take over:
 **flip the mode switch** and the drone is theirs. The sticks alone do
 nothing in GUIDED (ArduCopter ignores roll/pitch/throttle there) — the
 **switch** is the take-over. The mission sees the mode leave GUIDED,
@@ -639,7 +639,7 @@ Current settings on this drone (ArduCopter 4.6.3):
 | Checks / logging | `ARMING_CHECK=1` (untick "RC Channels" if no RC complains); `LOG_DISARMED=1` while bench testing → 0 for flight |
 | Battery (bench values) | `BATT_ARM_VOLT=13`, `BATT_LOW_VOLT=13.2`, `BATT_CRT_VOLT=12.8` — flight: 14.7 / 14.5 / 14.0 (`flight_params.py --apply`) |
 | Failsafes for flight (no RC) | `MAV_GCS_SYSID` = MAVROS system_id (1), `FS_GCS_ENABLE=5`, `FS_GCS_TIMEOUT=3`, `FS_EKF_ACTION=1`, `BATT_FS_LOW_ACT=0` (warn: the Main Mission flies home at 14.5 V itself), `BATT_FS_CRT_ACT=1`, `FS_THR_ENABLE=0`, `FENCE_ENABLE=1`, `FENCE_TYPE=3`, `FENCE_ALT_MAX=2`, `FENCE_RADIUS=30`, `FENCE_ACTION=2` — all set by `flight_params.py --apply` |
-| **RC safety pilot (ELRS)** — `flight_params.py --rc --apply` | ELRS receiver on **TELEM2**: `SERIAL2_PROTOCOL=23` (CRSF), `RSSI_TYPE=3`; RC lost → LAND `FS_THR_ENABLE=3`; Jetson silent while the pilot flies → pilot keeps control `FS_OPTIONS` bit 16; mode switch `FLTMODE1=0` Stabilize / `FLTMODE4=2` AltHold / `FLTMODE6=5` Loiter on `FLTMODE_CH` (5-16, match the transmitter); checked: `RC3_MIN` 800-1200 after radio calibration. Wiring: receiver TX → TELEM2 RX, RX → TX, 5V, GND. After setting: reboot, bind, calibrate radio |
+| **RC safety pilot (ELRS)** — `flight_params.py --rc --apply` | ELRS receiver set to **SBUS** output, on **RC IN** (`RC_PROTOCOLS=1`, no serial setup; receiver must be bound -- an unbound ELRS rx outputs nothing = `PreArm: RC not found`); RC lost → LAND `FS_THR_ENABLE=3`; Jetson silent while the pilot flies → pilot keeps control `FS_OPTIONS` bit 16; mode switch `FLTMODE1=0` Stabilize / `FLTMODE4=2` AltHold / `FLTMODE6=5` Loiter on `FLTMODE_CH` (5-16, match the transmitter); checked: `RC3_MIN` 800-1200 after radio calibration. Wiring: receiver TX (SBUS) → RC IN signal, 5V, GND (RC IN has 5V only on battery power). Then calibrate the radio |
 
 Network: Jetson `eno1` 192.168.144.1/24 ↔ Pixhawk 192.168.144.14 (MAVLink
 UDP 14550). The Jetson address is set by `start_jetson.sh` each time (not

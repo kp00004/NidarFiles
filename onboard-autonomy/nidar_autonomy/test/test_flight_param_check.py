@@ -66,7 +66,7 @@ def test_missing_values_are_unknown_not_fixed():
 # -- RC safety pilot (--rc) --
 
 GOOD_RC = dict(GOOD, FS_THR_ENABLE=3, FS_OPTIONS=16, FLTMODE1=0, FLTMODE4=2, FLTMODE6=5,
-               FLTMODE_CH=5, RC3_MIN=982, SERIAL2_PROTOCOL=23, RSSI_TYPE=3)
+               FLTMODE_CH=5, RC3_MIN=982, RC_PROTOCOLS=1)
 
 
 def test_rc_rules_cover_the_good_rc_set():
@@ -136,11 +136,11 @@ def test_low_battery_does_not_land_under_the_missions_return():
     assert by_name(evaluate(GOOD, 1))["BATT_FS_CRT_ACT"].ok
 
 
-def test_elrs_on_telem2_is_set_with_rc():
-    r = by_name(evaluate(dict(GOOD_RC, SERIAL2_PROTOCOL=2, RSSI_TYPE=0), 1, rc=True))
-    assert not r["SERIAL2_PROTOCOL"].ok and r["SERIAL2_PROTOCOL"].fix == 23.0
-    assert not r["RSSI_TYPE"].ok and r["RSSI_TYPE"].fix == 3.0
-    assert "SERIAL2_PROTOCOL" not in names(rc=False)  # no receiver -> TELEM2 left alone
+def test_rc_in_must_accept_sbus_with_rc():
+    r = by_name(evaluate(dict(GOOD_RC, RC_PROTOCOLS=2), 1, rc=True))["RC_PROTOCOLS"]
+    assert not r.ok and r.fix == 1.0
+    assert by_name(evaluate(dict(GOOD_RC, RC_PROTOCOLS=8), 1, rc=True))["RC_PROTOCOLS"].ok
+    assert "RC_PROTOCOLS" not in names(rc=False)
 
 
 def test_mtf01_on_gps2_port():

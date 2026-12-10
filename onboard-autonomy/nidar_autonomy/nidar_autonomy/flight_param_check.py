@@ -26,7 +26,7 @@ above:
   - Jetson silent while the pilot is flying -> the pilot keeps control
     (FS_OPTIONS bit 16); in GUIDED it still lands.
   - The mode switch positions get Stabilize / AltHold / Loiter.
-  - The ELRS receiver is on TELEM2 (SERIAL2_PROTOCOL = 23 CRSF, RSSI_TYPE = 3).
+  - The ELRS receiver outputs SBUS into RC IN (RC_PROTOCOLS = 1).
 
 "apply" rules have a value the tool can set; "check" rules are only
 reported (they depend on calibration or on choices made in Mission
@@ -137,9 +137,9 @@ def rules(mavros_system_id: int, rc: bool = False) -> List[Rule]:
 def _rc_rules() -> List[Rule]:
     """Extra rules when an RC safety pilot is on board."""
     return [
-        # ELRS receiver (CRSF) on TELEM2 = SERIAL2: TX->RX, RX->TX, 5V, GND
-        Rule("SERIAL2_PROTOCOL", "TELEM2 = ELRS receiver (CRSF)", 23.0),
-        Rule("RSSI_TYPE", "link quality from the ELRS receiver (CRSF)", 3.0),
+        # ELRS receiver in SBUS mode on RC IN: no serial setup, any protocol allowed
+        Rule("RC_PROTOCOLS", "RC IN accepts the receiver's SBUS (1 = all protocols)",
+             ok=lambda v: int(v) == 1 or (int(v) & 8) != 0, expected_text="1 or SBUS bit", fix_from=lambda v: 1.0),
         # Jetson dies while the pilot flies -> pilot keeps control (GUIDED still lands)
         Rule("FS_OPTIONS", "Jetson silent while the pilot flies -> pilot keeps control",
              ok=lambda v: (int(v) & FS_OPT_PILOT_KEEPS_CONTROL) != 0, expected_text="bit 16",
