@@ -37,6 +37,10 @@
 # 40-pin header UART:  NIDAR_MTF01_PORT=/dev/ttyTHS1 start_jetson.sh
 #   mtf01_bridge_node forwards its MAVLink to the Pixhawk through MAVROS.
 #   Unset (default) = the MTF-01 is on a Pixhawk port, nothing extra runs.
+# Mission Planner over Wi-Fi (no USB to the Pixhawk): MAVROS relays the Pixhawk's
+# MAVLink to the laptop. Laptop IP on the same Wi-Fi, Mission Planner -> UDP, port 14550:
+#   NIDAR_MAVROS_GCS_URL=udp://:14555@<laptop-ip>:14550 start_jetson.sh
+#   Bench/setup only: Mission Planner can change parameters and arm.
 # Options combine, e.g. --dry-run --no-map. (--lidar / --map are still
 # accepted; they are the default now.)
 #
@@ -94,6 +98,8 @@ LIDAR_Y_M="${NIDAR_LIDAR_Y_M:-0}"
 LIDAR_Z_M="${NIDAR_LIDAR_Z_M:-0}"
 # MTF-01 on a Jetson serial port (see the usage above). Empty = on the Pixhawk.
 MTF01_PORT="${NIDAR_MTF01_PORT:-}"
+# MAVROS gcs_url: relay to Mission Planner over Wi-Fi (see the usage above). Empty = off.
+MAVROS_GCS_URL="${NIDAR_MAVROS_GCS_URL:-}"
 MTF01_BAUD="${NIDAR_MTF01_BAUD:-115200}"
 
 DRY_RUN=false
@@ -244,7 +250,9 @@ say "Pixhawk reachable at $PIXHAWK_IP"
 if pgrep -f "mavros_node" >/dev/null; then
   say "MAVROS already running -- reusing it"
 else
-  run mavros ros2 launch mavros apm.launch "fcu_url:=udp://@$PIXHAWK_IP:$PIXHAWK_PORT"
+  run mavros ros2 launch mavros apm.launch "fcu_url:=udp://@$PIXHAWK_IP:$PIXHAWK_PORT" \
+    ${MAVROS_GCS_URL:+"gcs_url:=$MAVROS_GCS_URL"}
+  [ -n "$MAVROS_GCS_URL" ] && say "MAVROS also relays to Mission Planner: $MAVROS_GCS_URL (bench/setup only)"
 fi
 say "waiting for /mavros/state connected=true (30 s)"
 connected=false
