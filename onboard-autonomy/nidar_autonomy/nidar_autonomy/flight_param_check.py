@@ -128,7 +128,9 @@ def rules(mavros_system_id: int, rc: bool = False) -> List[Rule]:
         # -- MTF-01 on the GPS2 port (= SERIAL4 on the Pixhawk 6X), MAVLink 115200 --
         Rule("SERIAL4_PROTOCOL", "GPS2 port = MAVLink (MTF-01 flow + rangefinder)", 1.0),
         Rule("SERIAL4_BAUD", "GPS2 port 115200 (MTF-01)", 115.0),
-        Rule("SERIAL4_OPTIONS", "GPS2 port options for the MTF-01 (MicoAir setting)", 1024.0),
+        # 0, not 1024: 4.6 refuses to arm with bit 10 ("no forward") on a serial port
+        # (PreArm: use MAVn_OPTIONS bit 1 instead) -- and nothing needs it.
+        Rule("SERIAL4_OPTIONS", "GPS2 port options: none (4.6 PreArm rejects bit 10)", 0.0),
     ]
 
 
