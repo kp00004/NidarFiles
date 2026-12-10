@@ -550,7 +550,7 @@ pulling the battery. That is why:
 
 ### 10.1 With an RC safety pilot (recommended)
 
-A transmitter + receiver (on the Pixhawk's RC IN) lets a pilot take over:
+A transmitter + ELRS receiver (on the Pixhawk's **TELEM2**, CRSF) lets a pilot take over:
 **flip the mode switch** and the drone is theirs. The sticks alone do
 nothing in GUIDED (ArduCopter ignores roll/pitch/throttle there) — the
 **switch** is the take-over. The mission sees the mode leave GUIDED,
