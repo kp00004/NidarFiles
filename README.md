@@ -30,7 +30,7 @@ the drone takes off, hovers, and lands.**
 | **GCS laptop** (Windows or Linux) | The operator panel in a web browser. Shows the drone's state and has exactly two commands: **START** (the mission chosen in the dropdown) and **STOP / ABORT**. |
 | **2 × MicroLR900 radios (900 MHz)** | The **only** link between the laptop and the drone: commands out, telemetry back. There is **no Wi-Fi**. |
 | **Jetson Orin Nano** (on the drone, Ubuntu Linux + ROS 2) | The mission computer: receives the radio command, checks it, runs the mission, talks to the Pixhawk. |
-| **Pixhawk 6X** (ArduCopter 4.6.3) | The flight controller: actually flies the drone. Connected to the Jetson by Ethernet. |
+| **Pixhawk 6X** (ArduCopter 4.7.3) | The flight controller: actually flies the drone. Connected to the Jetson by Ethernet. |
 | **MicoAir MTF-01** (on the Pixhawk's TELEM1) | Optical flow + downward rangefinder: the drone's indoor position source. |
 
 Missions in the dropdown: **Hover** (take off to 0.5 m, hold 10 s, land),
@@ -623,7 +623,7 @@ change the magnetic field — calibrate after assembly, never before).
 
 ## 13. Pixhawk configuration
 
-Current settings on this drone (ArduCopter 4.6.3):
+Current settings on this drone (ArduCopter **4.7.3** since a re-flash found 2026-12-11; was 4.6.3):
 
 | Group | Parameters |
 |---|---|
