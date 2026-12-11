@@ -13,9 +13,11 @@ Every automatic failsafe ends in LAND:
   - Battery low / critical -> LAND.
   - EKF (position estimate) failure -> LAND.
 
-Height indoors comes from the MTF-01 rangefinder (EK3_RNG_USE_HGT = 70
-with EK3_SRC1_POSZ = 1): the baro drifts 0.2+ m in a hall (first real
-hover, 2026-10-21). The sim uses the same (sim/params/nidar_sitl.parm).
+Height indoors comes from the MTF-01 rangefinder only (EK3_SRC1_POSZ = 2,
+RNGFND1_GNDCLR = 0.08 = sensor height when landed): the baro drifted 0.2+ m
+in a hall (first real hover, 2026-10-21) and ~1 m on the bench with
+POSZ = 1 + EK3_RNG_USE_HGT (2026-12-11); POSZ = 2 held steady and the
+bench hover worked. The sim still uses POSZ 1 + RNG_USE_HGT 70.
 
 With an RC safety pilot (rc=True) the pilot takes over by flipping the
 flight-mode switch to Stabilize / AltHold / Loiter; the mission sees the
@@ -106,6 +108,8 @@ def rules(mavros_system_id: int, rc: bool = False) -> List[Rule]:
         # -- height from the rangefinder indoors (same as sim/params/nidar_sitl.parm) --
         Rule("EK3_RNG_USE_HGT", "EKF height from the MTF-01 rangefinder below 70% of its range, not the drifting baro",
              70.0),
+        Rule("EK3_SRC1_POSZ", "height from the MTF-01 rangefinder only (baro drifted ~1 m on the bench)", 2.0),
+        Rule("RNGFND1_GNDCLR", "MTF-01 sits 0.08 m above the ground when landed", 0.08),
         # -- checked, not set: depend on setup choices --
         Rule("ARMING_CHECK",
              "pre-arm safety checks on (keep RC Channels ticked)" if rc
@@ -118,8 +122,6 @@ def rules(mavros_system_id: int, rc: bool = False) -> List[Rule]:
         Rule("RNGFND1_ORIENT", "rangefinder pointing down", ok=lambda v: _equal(v, 25), expected_text="25"),
         Rule("EK3_SRC1_POSXY", "no GPS position", ok=lambda v: _equal(v, 0), expected_text="0"),
         Rule("EK3_SRC1_VELXY", "horizontal velocity from optical flow", ok=lambda v: _equal(v, 5), expected_text="5"),
-        Rule("EK3_SRC1_POSZ", "baro as the height source (EK3_RNG_USE_HGT swaps in the rangefinder)",
-             ok=lambda v: _equal(v, 1), expected_text="1"),
         Rule("EK3_SRC1_YAW", "heading from compass", ok=lambda v: _equal(v, 1), expected_text="1"),
         Rule("EK3_SRC_OPTIONS", "ArduPilot flow guide setting", ok=lambda v: _equal(v, 0), expected_text="0"),
         Rule("COMPASS_USE", "compass in use (and calibrated!)", ok=lambda v: _equal(v, 1), expected_text="1"),

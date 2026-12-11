@@ -441,10 +441,11 @@ geofence, 90 s of exploring and a 5 min flight limit (`CONFIG_TEST` in
 `missions/main_mission/mission.py`; the mission log says so at start). Never
 in the arena. If the LiDAR goes quiet in flight the mission holds, then
 LANDs after 3 s (`scan_lost_land_s`).
-Before it: **`EK3_RNG_USE_HGT = 70`** (with `EK3_SRC1_POSZ = 1`) on the
-Pixhawk so the EKF takes its height from the MTF-01 rangefinder indoors, not
-the drifting baro — `flight_params.py --apply` sets it (checks POSZ), the sim
-already does (`sim/params/nidar_sitl.parm`). First maze tests fly at
+Before it: **`EK3_SRC1_POSZ = 2`** + **`RNGFND1_GNDCLR = 0.08`** on the
+Pixhawk so the EKF takes its height from the MTF-01 rangefinder only, not
+the drifting baro (baro height drifted ~1 m on the bench, 2026-12-11; with
+POSZ 2 the bench hover worked) — `flight_params.py --apply` sets both. The
+sim still uses POSZ 1 + `EK3_RNG_USE_HGT 70` (`sim/params/nidar_sitl.parm`). First maze tests fly at
 **`cruise_speed_mps` 0.2** (return estimate 0.12 m/s); go back to 0.3 / 0.18
 for full-size practice. The planner's wall clearance is
 two numbers (`ExploreConfig`): **`hard_clearance_m` 0.30** (closer to a wall is
@@ -630,8 +631,8 @@ Current settings on this drone (ArduCopter **4.7.3** since a re-flash found 2026
 | **MTF-01 on GPS2 (current, 2026-12-11)** | `SERIAL4_PROTOCOL=1`, `SERIAL4_BAUD=115`, `SERIAL4_OPTIONS=0` (GPS2 = SERIAL4 on the 6X; NOT 1024: on 4.6 bit 10 fails PreArm); verified ~100 Hz OPTICAL_FLOW + DISTANCE_SENSOR |
 | MTF-01 on TELEM1 (old wiring, before 2026-12-10) | `SERIAL1_PROTOCOL=1`, `SERIAL1_BAUD=115`, `SERIAL1_OPTIONS=1024`; sensor set to `Mav_APM`, `mav_id 200` via MicoAssistant (ArduPilot serial passthrough: `SERIAL_PASS2=1`, `SERIAL_PASSTIMO=120`, then back to `-1`) |
 | MTF-01 on the JETSON (spare option, not in use) | Orin Nano 40-pin header: pin 2 or 4 5V -> VCC, pin 6 GND, pin 8 TX -> sensor RX, pin 10 RX <- sensor TX = `/dev/ttyTHS1` @115200. Start with `NIDAR_MTF01_PORT=/dev/ttyTHS1 ./scripts/jetson/start_jetson.sh`: `mtf01_bridge_node` forwards OPTICAL_FLOW + DISTANCE_SENSOR to `/uas1/mavlink_sink` -> MAVROS -> Pixhawk. Pixhawk params unchanged (`FLOW_TYPE=5`, `RNGFND1_TYPE=10`); the `SERIAL1_*` row above no longer applies. Log line every 5 s: `mtf01 ok: flow N Hz (quality Q), range N Hz (D m)`. **Safety:** the Jetson is now in the position chain -- Jetson/bridge dies = no flow = only Stabilize/AltHold; fly with the RC pilot (`--rc` params). |
-| Optical flow / rangefinder | `FLOW_TYPE=5`, `RNGFND1_TYPE=10`, `RNGFND1_ORIENT=25`, `RNGFND1_MIN=0.01`, `RNGFND1_MAX=8`, `RNGFND1_GNDCLR=0.25` (4.6 names, METRES; sensor height when landed); `EK3_RNG_USE_HGT=70` |
-| EKF (no GPS) | `EK3_SRC1_POSXY=0`, `EK3_SRC1_VELXY=5`, `EK3_SRC1_POSZ=1`, `EK3_SRC1_VELZ=0`, `EK3_SRC1_YAW=1`, `EK3_SRC_OPTIONS=0`; origin set by the Jetson |
+| Optical flow / rangefinder | `FLOW_TYPE=5`, `RNGFND1_TYPE=10`, `RNGFND1_ORIENT=25`, `RNGFND1_MIN=0.01`, `RNGFND1_MAX=8`, `RNGFND1_GNDCLR=0.08` (4.6 names, METRES; sensor height when landed, MTF-01 is 7-8 cm up); `EK3_RNG_USE_HGT=70` |
+| EKF (no GPS) | `EK3_SRC1_POSXY=0`, `EK3_SRC1_VELXY=5`, `EK3_SRC1_POSZ=2` (rangefinder height only), `EK3_SRC1_VELZ=0`, `EK3_SRC1_YAW=1`, `EK3_SRC_OPTIONS=0`; origin set by the Jetson |
 | GPS | `GPS1_TYPE=0`, `GPS2_TYPE=0` (no GPS fitted) |
 | Ethernet to the Jetson | `NET_ENABLE=1`, `NET_DHCP=0`, `NET_IPADDR0..3=192.168.144.14`, `NET_NETMASK=24`, `NET_GWADDR0..3=192.168.144.1`, `NET_P1_TYPE=2` (UDP server), `NET_P1_PROTOCOL=2`, `NET_P1_PORT=14550`. Each of `NET_ENABLE` / `NET_P1_TYPE` / `FLOW_TYPE` / `RNGFND1_TYPE` only shows its sub-parameters after a reboot. Pixhawk MAC c2:af:51:47:8b:68 |
 | Mission Planner without USB | Laptop and Jetson on the same Wi-Fi. On the Jetson: `NIDAR_MAVROS_GCS_URL=udp://:14556@<laptop-ip>:14560 ./scripts/jetson/start_jetson.sh` (laptop IP: `ipconfig` on Windows). Mission Planner: top right **UDP** → Connect → port **14560** (bind 14556: MAVROS's Pixhawk link already binds 14555; Mission Planner itself listens on 14550). MAVROS relays everything (params, calibration, messages). Never connect Mission Planner straight to the Pixhawk Ethernet next to MAVROS (UDP server answers the last client = steals the link) |
