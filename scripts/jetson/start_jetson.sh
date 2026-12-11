@@ -39,7 +39,7 @@
 #   Unset (default) = the MTF-01 is on a Pixhawk port, nothing extra runs.
 # Mission Planner over Wi-Fi (no USB to the Pixhawk): MAVROS relays the Pixhawk's
 # MAVLink to the laptop. Laptop IP on the same Wi-Fi, Mission Planner -> UDP, port 14550:
-#   NIDAR_MAVROS_GCS_URL=udp://:14555@<laptop-ip>:14550 start_jetson.sh
+#   NIDAR_MAVROS_GCS_URL=udp://:14556@<laptop-ip>:14560 start_jetson.sh
 #   Bench/setup only: Mission Planner can change parameters and arm.
 # Options combine, e.g. --dry-run --no-map. (--lidar / --map are still
 # accepted; they are the default now.)
