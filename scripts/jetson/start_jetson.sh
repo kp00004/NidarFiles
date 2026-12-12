@@ -90,6 +90,9 @@ LIDAR_SELF_MASK="${NIDAR_LIDAR_SELF_MASK:-}"
 LIDAR_SELF_MASK_RANGE_M="${NIDAR_LIDAR_SELF_MASK_RANGE_M:-0.4}"
 # Cartographer's own minimum range (the map): unchanged at 0.4 m.
 CARTO_MIN_RANGE_M="${NIDAR_CARTO_MIN_RANGE_M:-0.4}"
+# 1 = STRICT loop closure (cartographer/loop_closure_strict.lua). Off by
+# default: not yet tested in the sim for flight (see that file).
+LOOP_CLOSURE="${NIDAR_LOOP_CLOSURE:-0}"
 # Map with the Pixhawk's IMU: auto = when the Pixhawk is connected and
 # /mavros/imu/data arrives at >= MAP_IMU_MIN_HZ; off = LiDAR only (e.g. the
 # Pixhawk sits on the bench while the LiDAR is carried around: its IMU would
@@ -363,6 +366,15 @@ elif $MAP; then
     cp "$CARTO_SHARE/revo_lds.lua" "$NIDAR_DIR/scripts/jetson/cartographer/nidar_2d.lua" \
       "$NIDAR_DIR/scripts/jetson/cartographer/nidar_2d_imu.lua" "$CARTO_DIR/"
     sed -i "s/^TRAJECTORY_BUILDER_2D.min_range = .*/TRAJECTORY_BUILDER_2D.min_range = $CARTO_MIN_RANGE_M/" "$CARTO_DIR/nidar_2d.lua"
+    if [ "$LOOP_CLOSURE" = 1 ]; then
+      sed -i "/^POSE_GRAPH.optimize_every_n_nodes = 0/{
+r $NIDAR_DIR/scripts/jetson/cartographer/loop_closure_strict.lua
+d
+}" "$CARTO_DIR/nidar_2d.lua"
+      grep -q "^POSE_GRAPH.optimize_every_n_nodes = 20" "$CARTO_DIR/nidar_2d.lua" \
+        || fail "NIDAR_LOOP_CLOSURE=1 but nidar_2d.lua has no 'optimize_every_n_nodes = 0' line to replace"
+      say "MAP: STRICT loop closure ON (NIDAR_LOOP_CLOSURE=1) -- not sim-tested for flight yet"
+    fi
     CARTO_CONFIG=nidar_2d.lua
     CARTO_ARGS=()
     SLAM_KIND="LiDAR only"
