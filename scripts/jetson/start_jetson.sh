@@ -379,8 +379,19 @@ elif $MAP; then
           "{message_id: $msg_id, message_rate: 50.0}" >/dev/null 2>&1 \
           || say "WARNING: could not ask the Pixhawk for MAVLink message $msg_id at 50 Hz"
       done
-      say "MAP: measuring the Pixhawk IMU rate (8 s)"
-      IMU_HZ="$(timeout 8 ros2 topic hz /mavros/imu/data 2>/dev/null | awk '/average rate/ {r = $3} END {print r + 0}')"
+      # The new rate can take a few seconds to show after a Pixhawk/MAVROS
+      # start: measure up to 3 times before falling back to LiDAR-only.
+      IMU_HZ=0
+      for try in 1 2 3; do
+        say "MAP: measuring the Pixhawk IMU rate (8 s, try $try/3)"
+        IMU_HZ="$(timeout 8 ros2 topic hz /mavros/imu/data 2>/dev/null | awk '/average rate/ {r = $3} END {print r + 0}')"
+        awk -v r="$IMU_HZ" -v m="$MAP_IMU_MIN_HZ" 'BEGIN {exit !(r >= m)}' && break
+        say "MAP: IMU at $IMU_HZ Hz so far -- asking again"
+        for msg_id in 30 27; do
+          timeout 10 ros2 service call /mavros/set_message_interval mavros_msgs/srv/MessageInterval \
+            "{message_id: $msg_id, message_rate: 50.0}" >/dev/null 2>&1 || true
+        done
+      done
       if awk -v r="$IMU_HZ" -v m="$MAP_IMU_MIN_HZ" 'BEGIN {exit !(r >= m)}'; then
         CARTO_CONFIG=nidar_2d_imu.lua
         CARTO_ARGS=(--ros-args -r imu:=/mavros/imu/data)
