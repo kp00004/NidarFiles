@@ -41,6 +41,10 @@
 # MAVLink to the laptop. Laptop IP on the same Wi-Fi, Mission Planner -> UDP, port 14550:
 #   NIDAR_MAVROS_GCS_URL=udp://:14556@<laptop-ip>:14560 start_jetson.sh
 #   Bench/setup only: Mission Planner can change parameters and arm.
+# Map reset: every hover / main-mission START (and the GCS 'Reset map'
+# button) restarts Cartographer first, so the map starts empty at the drone's
+# spot with the grid's (0, 0) and heading = the drone then (~5 s before the
+# mission starts). Off: NIDAR_RESET_MAP_ON_START=0 (the button still works).
 # Options combine, e.g. --dry-run --no-map. (--lidar / --map are still
 # accepted; they are the default now.)
 #
@@ -122,6 +126,11 @@ $LIDAR || MAP=false  # the map is built from the LiDAR
 
 LOG_DIR="$NIDAR_DIR/logs/$(date +%Y%m%d_%H%M%S)"
 mkdir -p "$LOG_DIR"
+# radio_command_node creates it to ask for a map reset; carto_loop consumes it
+MAP_RESET_FLAG=""
+$MAP && MAP_RESET_FLAG="$LOG_DIR/map_reset.flag"
+RESET_MAP_ON_START=true
+[ "${NIDAR_RESET_MAP_ON_START:-1}" = 0 ] && RESET_MAP_ON_START=false
 PIDS=()
 
 say() { echo "[$(date +%H:%M:%S)] $*"; }
@@ -165,6 +174,39 @@ run() {  # run <name> <command...>  -- background, logged
   "$@" >"$LOG_DIR/$name.log" 2>&1 &
   PIDS+=($!)
   say "started $name (pid $!, log $LOG_DIR/$name.log)"
+}
+
+# Cartographer + its occupancy grid node, restartable for a map reset: when
+# radio_command_node creates $MAP_RESET_FLAG, both are stopped, the flag is
+# deleted (= "old map gone", map_reset_logic.py waits for that) and both start
+# again -- the new map's frame is the LiDAR where it is now. If Cartographer
+# dies BY ITSELF it is not restarted: a new map frame mid-flight would be worse
+# than the SLAM-lost LAND. The binaries are run directly (not 'ros2 run') so
+# SIGTERM reaches the nodes themselves and none is left running.
+carto_loop() {
+  local lib c="" g=""
+  lib="$(ros2 pkg prefix cartographer_ros)/lib/cartographer_ros"
+  trap 'kill -TERM $c $g 2>/dev/null; wait $c $g 2>/dev/null; exit 0' TERM
+  rm -f "$MAP_RESET_FLAG"
+  while :; do
+    "$lib/cartographer_node" -configuration_directory "$CARTO_DIR" \
+      -configuration_basename "$CARTO_CONFIG" "${CARTO_ARGS[@]}" &
+    c=$!
+    "$lib/cartographer_occupancy_grid_node" -resolution 0.1 -publish_period_sec 1.0 &
+    g=$!
+    while kill -0 "$c" 2>/dev/null && kill -0 "$g" 2>/dev/null && [ ! -e "$MAP_RESET_FLAG" ]; do
+      sleep 0.2
+    done
+    if [ ! -e "$MAP_RESET_FLAG" ]; then
+      echo "[$(date +%T)] Cartographer exited by itself -- NOT restarted (no map from now on)"
+      kill -TERM "$c" "$g" 2>/dev/null; wait "$c" "$g" 2>/dev/null
+      return 1
+    fi
+    echo "[$(date +%T)] MAP RESET: restarting Cartographer"
+    kill -TERM "$c" "$g" 2>/dev/null
+    wait "$c" "$g" 2>/dev/null
+    rm -f "$MAP_RESET_FLAG"
+  done
 }
 
 # -- environment ----------------------------------------------------------------
@@ -292,7 +334,8 @@ run heartbeat_node ros2 run nidar_autonomy heartbeat_node
 run radio_command_node ros2 run nidar_autonomy radio_command_node --ros-args \
   -p "serial_port:=$RADIO_PORT" -p "fallback_serial_port:=$RADIO_FALLBACK_PORT" \
   -p "baud:=$RADIO_BAUD" -p "dry_run:=$DRY_RUN" -p "telemetry_rate_hz:=$TELEMETRY_RATE_HZ"   -p "allow_param_write:=$SETUP" -p "lidar_rate_hz:=$LIDAR_RATE_HZ" \
-  -p "map_rate_hz:=$MAP_RATE_HZ" -p "map_cell_m:=$MAP_CELL_M"
+  -p "map_rate_hz:=$MAP_RATE_HZ" -p "map_cell_m:=$MAP_CELL_M" \
+  -p "map_reset_flag:=$MAP_RESET_FLAG" -p "reset_map_on_start:=$RESET_MAP_ON_START"
 run hover_mission python3 "$NIDAR_DIR/missions/hover/mission.py"
 run motor_test_mission python3 "$NIDAR_DIR/missions/motor_test/mission.py"
 run main_mission python3 "$NIDAR_DIR/missions/main_mission/mission.py"
@@ -349,10 +392,7 @@ elif $MAP; then
         say "WARNING: Pixhawk IMU at $IMU_HZ Hz (need $MAP_IMU_MIN_HZ) -- LiDAR-only SLAM"
       fi
     fi
-    run cartographer ros2 run cartographer_ros cartographer_node \
-      -configuration_directory "$CARTO_DIR" -configuration_basename "$CARTO_CONFIG" "${CARTO_ARGS[@]}"
-    run cartographer_grid ros2 run cartographer_ros cartographer_occupancy_grid_node \
-      -resolution 0.1 -publish_period_sec 1.0
+    run cartographer carto_loop
     say "MAP: Cartographer SLAM ($SLAM_KIND) running -> /map -> GCS Map panel (${MAP_CELL_M} m cells)"
   fi
 fi

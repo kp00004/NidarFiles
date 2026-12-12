@@ -50,6 +50,18 @@ def test_run_key_matches_the_frontend_rule():
     assert run_key_for("start", 42, False) is None  # never acknowledged
     assert run_key_for("abort", 42, True) is None
     assert run_key_for("start", None, True) is None
+    # an accepted map reset = a new SLAM frame: a new track; refused = none
+    assert run_key_for("reset_map", 42, True, True) == "reset_map:42"
+    assert run_key_for("reset_map", 42, True, False) is None
+    assert run_key_for("reset_map", 42, False, False) is None
+
+
+def test_clear_keeps_the_run():
+    t = FlightTrack(min_spacing=0.1)
+    t.reset("start:1")
+    t.append(1.0, 1.0)
+    t.clear()
+    assert t.snapshot()["run_key"] == "start:1" and t.snapshot()["points"] == []
 
 
 def test_radio_slam_poses_are_recorded():

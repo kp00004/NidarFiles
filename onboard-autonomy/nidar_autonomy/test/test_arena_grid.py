@@ -301,3 +301,28 @@ def test_relay_sends_nothing_with_arena_off():
     relay = TelemetryRelay(_Seq(), 0.0, lidar_rate_hz=0, map_rate_hz=0, arena_rate_hz=0)
     relay.update_arena(0.0, _grid())
     assert _arena_tunnels(relay.tick(1.0)) == []
+
+
+@pytest.mark.parametrize("theta_deg,prior_deg", [(7.0, 0.0), (-4.0, 0.0), (7.0, 90.0), (3.0, -88.0)])
+def test_heading_prior_finds_the_walls_near_it(theta_deg, prior_deg):
+    m = render(maze_walls(), theta_deg)
+    al = estimate_alignment(m, prior_rad=math.radians(prior_deg))
+    assert math.degrees(al.theta_rad) == pytest.approx(theta_deg, abs=0.5)
+
+
+def test_heading_prior_keeps_the_grid_within_its_window():
+    # walls really at 30 deg but the drone was set down facing 0 deg: the
+    # grid may not swing past PRIOR_WINDOW_DEG (clutter in an open field)
+    from nidar_autonomy.arena_grid import PRIOR_WINDOW_DEG
+
+    m = render(maze_walls(), 30.0)
+    al = estimate_alignment(m, prior_rad=0.0)
+    assert abs(math.degrees(al.theta_rad)) <= PRIOR_WINDOW_DEG + 1.1  # + the fine search
+
+
+def test_heading_prior_is_ignored_once_locked():
+    m = render(maze_walls(), 7.0)
+    first = estimate_alignment(m, prior_rad=0.0)
+    assert first.support >= LOCK_MIN_POINTS
+    again = estimate_alignment(m, near=first, prior_rad=math.radians(40.0))
+    assert math.degrees(again.theta_rad) == pytest.approx(7.0, abs=0.5)

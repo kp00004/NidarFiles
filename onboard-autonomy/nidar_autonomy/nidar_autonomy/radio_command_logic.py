@@ -10,6 +10,8 @@ Rules:
     mission's node must be alive, and NO mission may be mid-run (a motor
     test must never start while a hover is flying, and vice versa). Nothing is armed or
     moved for a rejected START -- it never reaches /gcs/command.
+  - RESET_MAP (restart the SLAM map) is accepted only when no mission is
+    mid-run and the FCU is not armed; it never reaches /gcs/command.
   - A resend of an already-handled (sender, nonce) gets the ORIGINAL
     decision again and is never forwarded twice.
 """
@@ -49,11 +51,13 @@ class Readiness:
     # mission id -> state, for every mission node whose status is fresh
     # (a mission missing here is not running / not alive)
     missions: Mapping[str, str]
+    fcu_armed: bool = False  # last /mavros/state said armed
 
 
 @dataclass(frozen=True)
 class Decision:
-    forward: Optional[str]  # "start" / "abort" / "recall" to publish on /gcs/command, or None
+    forward: Optional[str]  # "start" / "abort" / "recall" to publish on /gcs/command,
+    # "reset_map" (handled by the radio node itself), or None
     mission_id: Optional[str]  # e.g. "hover" when forwarding a START
     result: int  # MAV_RESULT_*
     reason: int  # REASON_*
@@ -88,6 +92,13 @@ class CommandGate:
             # mission flies home and lands, the others treat it as ABORT)
             return Decision("recall", None, MAV_RESULT_ACCEPTED, REASON_OK)
 
+        if cmd.command == "reset_map":
+            busy = readiness.fcu_armed or any(
+                state not in STARTABLE_MISSION_STATES for state in readiness.missions.values()
+            )
+            if busy:
+                return Decision(None, None, MAV_RESULT_TEMPORARILY_REJECTED, REASON_MISSION_BUSY)
+            return Decision("reset_map", None, MAV_RESULT_ACCEPTED, REASON_OK)
         if cmd.protocol_version != PROTOCOL_VERSION:
             return Decision(None, None, MAV_RESULT_DENIED, REASON_BAD_PROTOCOL_VERSION)
         mission_id = MISSION_NAMES.get(cmd.mission_code)

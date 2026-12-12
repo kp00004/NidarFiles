@@ -468,6 +468,11 @@ Confirm through telemetry:
 armed: true
 ```
 
+## RECALL / Reset map
+
+- **RECALL** (Mission Control): stop exploring, fly back to the entry and land there.
+- **Reset map**: clears the SLAM map; the Jetson starts a new one at the drone's current spot (origin and heading = drone now), arena grid back in ~5-10 s. Only with the link up and no mission running (else REJECTED: MISSION_BUSY). Every accepted START resets the map too.
+
 ## ABORT
 
 For a deliberate bench test, press **ABORT/STOP** while the vehicle is genuinely showing:

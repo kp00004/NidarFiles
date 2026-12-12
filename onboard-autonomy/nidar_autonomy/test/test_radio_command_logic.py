@@ -129,3 +129,28 @@ def test_start_carries_the_explore_mode_and_no_mode_means_the_default():
     d = gate.decide(RadioCommand("start", 21, 4, 2, explore_mode="grid"), GCS, ready)
     assert (d.forward, d.mission_id, d.explore_mode) == ("start", "main_mission_sim", "grid")
     assert gate.decide(RadioCommand("start", 22, 4, 2), GCS, ready).explore_mode is None
+
+
+def _reset_cmd(nonce=50):
+    from nidar_autonomy.telem_command_codec import PROTOCOL_VERSION, RadioCommand
+
+    return RadioCommand(command="reset_map", nonce=nonce, mission_code=0, protocol_version=PROTOCOL_VERSION)
+
+
+def test_reset_map_accepted_when_idle_and_disarmed():
+    from nidar_autonomy.radio_command_logic import CommandGate, Readiness
+    from nidar_autonomy.telem_command_codec import MAV_RESULT_ACCEPTED
+
+    d = CommandGate().decide(_reset_cmd(), (255, 190), Readiness(True, {"hover": "idle", "main_mission": "complete"}))
+    assert (d.forward, d.result) == ("reset_map", MAV_RESULT_ACCEPTED)
+
+
+def test_reset_map_refused_while_a_mission_runs_or_armed():
+    from nidar_autonomy.radio_command_logic import CommandGate, Readiness
+    from nidar_autonomy.telem_command_codec import MAV_RESULT_TEMPORARILY_REJECTED, REASON_MISSION_BUSY
+
+    gate = CommandGate()
+    d = gate.decide(_reset_cmd(1), (255, 190), Readiness(True, {"main_mission": "exploring"}))
+    assert (d.forward, d.result, d.reason) == (None, MAV_RESULT_TEMPORARILY_REJECTED, REASON_MISSION_BUSY)
+    d = gate.decide(_reset_cmd(2), (255, 190), Readiness(True, {"hover": "idle"}, fcu_armed=True))
+    assert (d.forward, d.reason) == (None, REASON_MISSION_BUSY)

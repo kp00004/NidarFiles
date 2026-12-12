@@ -10,6 +10,7 @@ import {
   getTelemetry,
   postAbort,
   postMissionStart,
+  postResetMap,
 } from "./api";
 
 // Direct replacement for the old prototype's raw-HTML string-matching
@@ -46,6 +47,15 @@ describe("api.ts", () => {
     expect(url).toBe("/api/command/abort");
     expect(init).toMatchObject({ method: "POST" });
     expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("postResetMap calls exactly POST /api/command/reset-map", async () => {
+    const fetchMock = mockFetchOnce({ status: "accepted", command: "reset_map", mission: null, nonce: 1, attempts: 1 });
+    await postResetMap();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/api/command/reset-map");
+    expect(init).toMatchObject({ method: "POST" });
   });
 
   it("getRadioStatus calls exactly /api/radio/status", async () => {

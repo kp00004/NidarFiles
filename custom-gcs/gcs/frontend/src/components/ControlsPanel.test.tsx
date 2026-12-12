@@ -19,7 +19,7 @@ const RADIO_UP: RadioStatusResponse = {
   last_command: null,
 };
 
-function accepted(command: "start" | "abort" | "recall"): RadioCommandResponse {
+function accepted(command: "start" | "abort" | "recall" | "reset_map"): RadioCommandResponse {
   return { status: "accepted", command, mission: command === "start" ? "hover" : null, nonce: 7, attempts: 1 };
 }
 
@@ -102,6 +102,48 @@ describe("ControlsPanel (Mission Control)", () => {
     expect(await screen.findByText(/Jetson ACCEPTED RECALL/)).toBeInTheDocument();
   });
 
+  it("Reset map is enabled with the link up and no mission running, and calls postResetMap", async () => {
+    const spy = vi.spyOn(api, "postResetMap").mockResolvedValue(accepted("reset_map"));
+    const abortSpy = vi.spyOn(api, "postAbort").mockResolvedValue(accepted("abort"));
+    await renderReady();
+    const btn = screen.getByRole("button", { name: "Reset map" });
+    await waitFor(() => expect(btn).not.toBeDisabled());
+    expect(btn).toHaveAttribute("title", expect.stringContaining("START does this too"));
+    await act(async () => {
+      fireEvent.click(btn);
+    });
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(abortSpy).not.toHaveBeenCalled();
+    expect(await screen.findByText(/Jetson ACCEPTED RESET MAP/)).toBeInTheDocument();
+  });
+
+  it("Reset map is disabled while the radio link is down", async () => {
+    vi.spyOn(api, "getRadioStatus").mockResolvedValue({ ...RADIO_UP, jetson_link_up: false, jetson_heartbeat_age_s: 9 });
+    await renderReady();
+    await screen.findByText(/RADIO LINK DOWN/);
+    expect(screen.getByRole("button", { name: "Reset map" })).toBeDisabled();
+  });
+
+  it("Reset map is disabled while a mission runs", async () => {
+    vi.spyOn(api, "getRadioStatus").mockResolvedValue({ ...RADIO_UP, jetson_mission: "hover", jetson_mission_state: "hovering" });
+    await renderReady();
+    await screen.findByText("hovering");
+    expect(screen.getByRole("button", { name: "Reset map" })).toBeDisabled();
+  });
+
+  it("a refused Reset map shows the Jetson's reason", async () => {
+    vi.spyOn(api, "postResetMap").mockRejectedValue(
+      new Error("POST /api/command/reset-map failed: HTTP 409: Jetson REJECTED RESET_MAP: MISSION_BUSY"),
+    );
+    await renderReady();
+    const btn = screen.getByRole("button", { name: "Reset map" });
+    await waitFor(() => expect(btn).not.toBeDisabled());
+    await act(async () => {
+      fireEvent.click(btn);
+    });
+    expect(await screen.findByText(/RESET MAP not accepted: .*MISSION_BUSY/)).toBeInTheDocument();
+  });
+
   it("a rejected START is shown as not accepted, with the Jetson's reason", async () => {
     vi.spyOn(api, "postMissionStart").mockRejectedValue(
       new Error("POST /api/mission/start failed: HTTP 409: Jetson REJECTED START: FCU_NOT_CONNECTED"),
@@ -160,9 +202,9 @@ describe("ControlsPanel (Mission Control)", () => {
     expect(await screen.findByText(/PORT COM5 NOT OPEN/)).toBeInTheDocument();
   });
 
-  it("has exactly three buttons (START, ABORT, RECALL) -- no confirmation step before ABORT", async () => {
+  it("has exactly four buttons (START, ABORT, RECALL, Reset map) -- no confirmation step before ABORT", async () => {
     await renderReady();
-    expect(screen.getAllByRole("button")).toHaveLength(3);
+    expect(screen.getAllByRole("button")).toHaveLength(4);
   });
 
   it("shows one readable status block: link, mission with state badge, detail, vehicle", async () => {

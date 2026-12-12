@@ -20,10 +20,18 @@ MIN_SPACING_M = 0.1
 MAX_POINTS = 3000
 
 
-def run_key_for(command: str, nonce: Optional[int], acked: Optional[bool]) -> Optional[str]:
+def run_key_for(
+    command: str, nonce: Optional[int], acked: Optional[bool], accepted: Optional[bool] = None
+) -> Optional[str]:
     """The mission-run id the frontend uses (flightTrail.ts missionRunKey):
-    "start:<nonce>" for a START the Jetson acknowledged, else None."""
-    if command != "start" or acked is False or nonce is None:
+    "start:<nonce>" for a START the Jetson acknowledged, "reset_map:<nonce>"
+    for a map reset it accepted (new SLAM frame: the old path no longer
+    lines up), else None."""
+    if nonce is None:
+        return None
+    if command == "reset_map":
+        return f"reset_map:{nonce}" if accepted else None
+    if command != "start" or acked is False:
         return None
     return f"start:{nonce}"
 
@@ -60,6 +68,11 @@ class FlightTrack:
             if run_key is not None and run_key == self._run_key:
                 return
             self._run_key = run_key
+            self._points = []
+
+    def clear(self) -> None:
+        """New SLAM frame (map reset): forget the points, keep the run."""
+        with self._lock:
             self._points = []
 
     def snapshot(self) -> dict:

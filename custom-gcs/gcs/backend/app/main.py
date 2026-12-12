@@ -26,7 +26,7 @@ The API surface is intentionally small. In particular: there is no route
 that can modify navigation, the map, or survivor tags, and there are
 exactly two mutating routes affecting the REAL mission:
 POST /api/mission/start (START for a mission chosen from app/missions.py)
-and POST /api/command/abort (+ /api/command/recall). All go ONLY over the MicroLR900 command
+and POST /api/command/abort (+ /api/command/recall, /api/command/reset-map). All go ONLY over the MicroLR900 command
 radio (app/radio_link.py) to the Jetson -- never over Wi-Fi/rosbridge --
 and return success only when the Jetson has ACKed AND accepted the
 command. There is no mission-less START. Telemetry comes back over the
@@ -524,15 +524,22 @@ def create_app(
             raise HTTPException(status_code=503, detail=f"{exc} -- {label} not sent") from exc
         # A new START = a new mission run: the flown-path track starts over
         # (same rule as the frontend's flightTrail.ts missionRunKey).
+        # An accepted RESET MAP also starts a new track ("reset_map:<nonce>").
         reset_track = getattr(ros_client, "reset_track", None)
-        run_key = run_key_for(command, result.nonce, result.acked)
+        run_key = run_key_for(command, result.nonce, result.acked, result.accepted)
         if reset_track is not None and run_key is not None:
             reset_track(run_key)
         # ...and so does the Timeline, but only for a START the Jetson took
         # (a refused START must not wipe the timeline of a run in progress)
         reset_timeline = getattr(ros_client, "reset_timeline", None)
-        if reset_timeline is not None and run_key is not None and result.accepted:
+        if reset_timeline is not None and command == "start" and run_key is not None and result.accepted:
             reset_timeline(run_key, explore_mode)
+        # An accepted START or RESET MAP restarts Cartographer on the Jetson:
+        # drop the cached map / arena grid / SLAM pose (old frame) so the
+        # Map panel doesn't keep drawing it. A refused one changes nothing.
+        reset_map = getattr(ros_client, "reset_map", None)
+        if reset_map is not None and command in ("start", "reset_map") and result.accepted:
+            reset_map()
         if not result.acked:
             raise HTTPException(
                 status_code=504,
@@ -562,6 +569,13 @@ def create_app(
         exploring, flies back to the entry and lands there. Like ABORT it is
         a permitted operator action under the rulebook (no penalty)."""
         return send_over_radio("recall", None)
+
+    @app.post("/api/command/reset-map", response_model=RadioCommandResponse, tags=["command"])
+    def reset_map() -> RadioCommandResponse:
+        """Clear the SLAM map: the Jetson restarts Cartographer with an empty
+        map whose origin and heading are the drone's current spot. Refused
+        (409, MISSION_BUSY) while a mission is mid-run. START does this too."""
+        return send_over_radio("reset_map", None)
 
     @app.get("/api/radio/status", response_model=RadioStatusResponse, tags=["command"])
     def radio_status() -> RadioStatusResponse:

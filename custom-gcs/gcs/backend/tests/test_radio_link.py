@@ -222,3 +222,30 @@ def test_start_carries_the_explore_mode_in_param5(fast_retries, mode, param5):
         link.stop()
     assert (jetson.received[0].param4, jetson.received[0].param5) == (4.0, param5)
     assert jetson.received[-1].param5 == 0.0  # ABORT never carries one
+
+
+@pytest.mark.parametrize("command, param1", [("recall", 3.0), ("reset_map", 4.0)])
+def test_recall_and_reset_map_encoding(fast_retries, command, param1):
+    jetson = FakeJetson()
+    link, _ = _link(jetson)
+    try:
+        result = link.send_command(command)
+    finally:
+        link.stop()
+    assert result.accepted and result.attempts == 1
+    msg = jetson.received[0]
+    assert (msg.command, msg.param1, msg.param3, msg.param4, msg.param5, msg.param7) == (
+        31010, param1, 4242.0, 0.0, 0.0, 2.0,
+    )
+    assert int(msg.param2) == result.nonce
+
+
+def test_reset_map_refused_while_mission_busy(fast_retries):
+    jetson = FakeJetson()
+    jetson.result, jetson.reason = 1, 5  # TEMPORARILY_REJECTED, MISSION_BUSY
+    link, _ = _link(jetson)
+    try:
+        result = link.send_command("reset_map")
+    finally:
+        link.stop()
+    assert result.acked and not result.accepted and result.reason == "MISSION_BUSY"

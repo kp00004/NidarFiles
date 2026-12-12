@@ -58,7 +58,7 @@ class TestParseRadioCommand:
     @pytest.mark.parametrize(
         "kwargs",
         [
-            {"param1": 4.0},
+            {"param1": 9.0},  # 4.0 is RESET_MAP now
             {"magic": 0.0},
             {"command": 31011},
             {"target": (2, JETSON_COMPONENT_ID)},
@@ -175,3 +175,16 @@ class TestExploreMode:
     def test_param5_codes_and_older_gcs(self, param5, mode):
         cmd = CommandLong((1.0, 7.0, NIDAR_MAGIC, 4.0, param5, 0.0, 2.0), MAV_CMD_USER_1, *OWN, 0)
         assert parse_radio_command(cmd, *OWN).explore_mode == mode
+
+
+def test_reset_map_round_trips():
+    from nidar_autonomy.telem_command_codec import (
+        JETSON_COMPONENT_ID, JETSON_SYSTEM_ID, decode_command_long, encode_command_long, parse_radio_command,
+    )
+    from nidar_autonomy.telem_command_codec import MavlinkStreamParser  # noqa: F401  (import check)
+
+    frame = encode_command_long("reset_map", 77, 0, 1)
+    p = MavlinkStreamParser()
+    (f,) = list(p.feed(frame))
+    cmd = parse_radio_command(decode_command_long(f.payload), JETSON_SYSTEM_ID, JETSON_COMPONENT_ID)
+    assert (cmd.command, cmd.nonce) == ("reset_map", 77)

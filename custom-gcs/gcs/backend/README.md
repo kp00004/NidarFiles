@@ -13,6 +13,9 @@ app also serves at `/ui`) — the frontend never needs to know what a
 ```
 POST /api/command/start
 POST /api/command/abort
+POST /api/command/recall      (fly back to the entry and land; radio param1 3)
+POST /api/command/reset-map   (radio param1 4: Jetson restarts Cartographer, empty map at the
+                               drone's spot; refused MISSION_BUSY mid-mission; START does it too)
 ```
 
 That's it — no other route can affect the mission. This is a structural

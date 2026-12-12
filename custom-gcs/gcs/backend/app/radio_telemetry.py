@@ -405,6 +405,21 @@ class RadioTelemetryClient:
         """A new mission START was sent: start a new flown path."""
         self._track.reset(run_key)
 
+    def reset_map(self) -> None:
+        """The Jetson accepted a map reset (or a START, which resets it too):
+        Cartographer starts a new, empty map in a new frame, so drop the old
+        map, arena grid, SLAM pose and flown path instead of showing them
+        until the new map arrives (~5-10 s)."""
+        with self._lock:
+            self._map_meta = None
+            self._map_cells = []
+            self._arena_header = None
+            self._arena_parts = {}
+            for key in ("map", "arena", "slam_pose"):
+                self._values.pop(key, None)
+                self._at.pop(key, None)
+        self._track.clear()
+
     def mission_timeline(self) -> dict:
         """The Timeline panel's data: phases, events, what it's doing now
         (app/mission_timeline.py)."""

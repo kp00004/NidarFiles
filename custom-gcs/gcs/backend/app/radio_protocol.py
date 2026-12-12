@@ -6,7 +6,7 @@ must be kept in sync -- the repos are separate, so this is a copy, not an
 import.
 
     GCS 255/190 --COMMAND_LONG(MAV_CMD_USER_1)--> Jetson 1/191
-        param1 START=1 / ABORT=2 / RECALL=3, param2 nonce, param3 magic 4242,
+        param1 START=1 / ABORT=2 / RECALL=3 / RESET_MAP=4, param2 nonce, param3 magic 4242,
         param4 mission code, param5 explore mode (main missions: 0 = the
         Jetson's default, 1 frontier, 2 grid), param7 protocol version
     Jetson --COMMAND_ACK--> GCS
@@ -37,6 +37,10 @@ GCS_COMPONENT_ID = 190
 NIDAR_START = 1.0
 NIDAR_ABORT = 2.0
 NIDAR_RECALL = 3.0  # fly back to the entry and land (Jetson telem_command_codec.py)
+# restart Cartographer: an empty map with its origin and heading at the drone's
+# current spot (mission_code 0). ACCEPTED only while no mission is mid-run, else
+# TEMPORARILY_REJECTED with MISSION_BUSY. Every accepted START does this too.
+NIDAR_RESET_MAP = 4.0
 NIDAR_MAGIC = 4242.0
 PROTOCOL_VERSION = 2
 

@@ -231,6 +231,10 @@ class MainMissionNode(Node):
         self._snap_alignment = None
         self._edge_memory = EdgeMemory()  # sticky walls of the mission's own arena grid
         self._arena = None  # the latest sticky arena grid (the way home through it)
+        # The grid fit starts again at every START (the radio node resets the
+        # SLAM map first: new frame), searching near the drone's yaw then.
+        self._align_prior = None
+        self._align_gen = 0
         self._track_at = -1e9
         self._snap_scan_at = -1e9
         self._stop = threading.Event()
@@ -310,15 +314,19 @@ class MainMissionNode(Node):
             if entry is None or entry is done:
                 continue
             done = entry
+            gen = self._align_gen
             try:
                 g = entry[0]
                 i = g["info"]
                 m = OccupancyMap(g["data"], int(i["width"]), int(i["height"]), float(i["resolution"]),
                                  float(i["origin"]["position"]["x"]), float(i["origin"]["position"]["y"]))
-                al = estimate_alignment(m, near=self._snap_alignment)
+                al = estimate_alignment(m, near=self._snap_alignment, prior_rad=self._align_prior)
                 if al is not None:
-                    self._snap_alignment = al
-                    self._arena = build_grid(m, al, memory=self._edge_memory)
+                    grid = build_grid(m, al, memory=self._edge_memory)
+                    with self._lock:
+                        if gen == self._align_gen:  # not from before a START
+                            self._snap_alignment = al
+                            self._arena = grid
             except Exception as exc:  # noqa: BLE001 -- never take the mission down
                 self.get_logger().error(f"[{_now()}] grid snap alignment failed: {exc!r}")
 
@@ -394,7 +402,24 @@ class MainMissionNode(Node):
             )
             if self._mission.state in TERMINAL_STATES:
                 self._config = with_explore_mode(self._base_config, mode)
+            self._reset_grid_fit()
             self._run(self._mission.start(now, snap, self._perception(), config=self._config))
+
+    def _reset_grid_fit(self) -> None:
+        """New run: forget the last run's grid fit, sticky walls and drift
+        (the map may be a fresh one), and fit around the drone's yaw now.
+        Called with self._lock held."""
+        self._align_gen += 1
+        self._snap_alignment = None
+        self._arena = None
+        self._edge_memory = EdgeMemory()
+        self._grid_snap = GridSnap()
+        self._align_prior = None
+        try:
+            q = self._tf_buffer.lookup_transform(MAP_FRAME, BODY_FRAME, Time()).transform.rotation
+            self._align_prior = yaw_from_quaternion(q.x, q.y, q.z, q.w)
+        except TransformException:
+            pass
 
     def _start_problem(self):
         """Checks beyond the mission selection (already checked by take_for)."""

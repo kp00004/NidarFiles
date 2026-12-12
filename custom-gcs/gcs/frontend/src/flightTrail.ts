@@ -39,12 +39,18 @@ export function appendTrail(
 }
 
 /** Identifies the current mission run: the nonce of the last acknowledged
- * START. A new value means a new mission was started -> the trail resets.
- * null = unknown (no radio / no START yet), which never resets anything. */
+ * START, or of the last map reset the Jetson ACCEPTED (a new SLAM frame: the
+ * old path no longer lines up). A new value -> the trail resets. Same rule
+ * as the backend's flight_track.run_key_for. null = unknown (no radio / no
+ * START yet / a refused reset), which never resets anything. */
 export function missionRunKey(radio: RadioStatusResponse | null | undefined): string | null {
   const cmd = radio?.last_command;
-  if (!cmd || cmd.command !== "start" || cmd.acked === false) return null;
-  return cmd.nonce != null ? `start:${cmd.nonce}` : null;
+  if (!cmd || cmd.nonce == null) return null;
+  if (cmd.command === "reset_map") {
+    return cmd.acked !== false && cmd.result === 0 ? `reset_map:${cmd.nonce}` : null;
+  }
+  if (cmd.command !== "start" || cmd.acked === false) return null;
+  return `start:${cmd.nonce}`;
 }
 
 /** The trail to show once the backend's track (GET /api/track) arrives, or

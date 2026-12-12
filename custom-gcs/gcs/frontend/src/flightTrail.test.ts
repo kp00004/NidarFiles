@@ -77,6 +77,14 @@ describe("missionRunKey", () => {
     expect(missionRunKey({ ...RADIO, last_command: cmd("start", 42, false) })).toBeNull();
     expect(missionRunKey({ ...RADIO, last_command: cmd("abort", 44) })).toBeNull();
   });
+
+  it("an ACCEPTED map reset starts a new trail; a refused or unacked one does not", () => {
+    expect(missionRunKey({ ...RADIO, last_command: cmd("reset_map", 45) })).toBe("reset_map:45");
+    const refused = { ...cmd("reset_map", 46), result: 1, reason: "MISSION_BUSY" };
+    expect(missionRunKey({ ...RADIO, last_command: refused })).toBeNull();
+    const unacked = { ...cmd("reset_map", 47, false), result: null };
+    expect(missionRunKey({ ...RADIO, last_command: unacked })).toBeNull();
+  });
 });
 
 describe("loadTrail / saveTrail", () => {

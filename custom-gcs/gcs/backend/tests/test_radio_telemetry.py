@@ -564,6 +564,110 @@ def test_api_map_carries_the_arena_grid():
     assert arena["theta_deg"] == -2.5 and arena["v_edges"] == [[2, 2]] and arena["h_edges"] == [[1], [1]]
 
 
+# -- Reset map (POST /api/command/reset-map, and every accepted START) ------------------
+
+
+def _mapped_client():
+    """A radio telemetry client holding a map, an arena grid, a SLAM pose and a track."""
+    telemetry = RadioTelemetryClient()
+    _feed(
+        telemetry,
+        map_rows(25, 0, 0, 2, 1, 0, [1, 2]),
+        *arena_parts(1, 0, 0, 0, 0, 0, 0, 0, 1, 1, [2, 2, 1, 1]),
+        slam_pose(0, 0, 0),
+        slam_pose(100, 0, 0),
+    )
+    assert telemetry.latest("/map") is not None and telemetry.latest("/arena/grid") is not None
+    assert len(telemetry.flight_track()["points"]) == 2
+    return telemetry
+
+
+def _assert_map_cleared(http):
+    body = http.get("/api/map").json()
+    assert not body.get("data") and body.get("arena") is None and body.get("robot") is None
+    assert http.get("/api/track").json()["points"] == []
+
+
+def _assert_map_kept(http):
+    body = http.get("/api/map").json()
+    assert body["data"] == [0, 100] and body["arena"] is not None and body["robot"] is not None
+    assert len(http.get("/api/track").json()["points"]) == 2
+
+
+def test_reset_map_clears_map_arena_pose_and_track():
+    telemetry = _mapped_client()
+    telemetry.reset_map()
+    assert telemetry.latest("/map") is None
+    assert telemetry.latest("/arena/grid") is None
+    assert telemetry.latest("/slam/pose") is None
+    assert telemetry.flight_track()["points"] == []
+    # the new map (new frame) builds up from scratch, not merged with the old one
+    _feed(telemetry, map_rows(25, -25, 0, 3, 1, 0, [1, 1, 1]))
+    assert telemetry.latest("/map")["data"] == [0, 0, 0]
+
+
+def test_accepted_reset_map_endpoint_clears_the_map():
+    telemetry = _mapped_client()
+    radio = FakeRadioLink()
+    with TestClient(create_app(client=telemetry, radio=radio, settings=Settings())) as http:
+        res = http.post("/api/command/reset-map")
+        assert res.status_code == 200
+        assert res.json()["command"] == "reset_map" and res.json()["mission"] is None
+        assert radio.sent == [("reset_map", 0)]
+        _assert_map_cleared(http)
+        assert http.get("/api/track").json()["run_key"] == "reset_map:1234"
+        # a map reset is not a mission run: the timeline is left alone
+        assert http.get("/api/mission/timeline").json()["run_key"] is None
+
+
+def test_refused_reset_map_keeps_the_map():
+    telemetry = _mapped_client()
+    radio = FakeRadioLink()
+    radio.result, radio.reason = 1, "MISSION_BUSY"
+    with TestClient(create_app(client=telemetry, radio=radio, settings=Settings())) as http:
+        res = http.post("/api/command/reset-map")
+        assert res.status_code == 409 and "MISSION_BUSY" in res.json()["detail"]
+        _assert_map_kept(http)
+
+
+def test_unacked_reset_map_keeps_the_map():
+    telemetry = _mapped_client()
+    radio = FakeRadioLink()
+    radio.acked = False
+    with TestClient(create_app(client=telemetry, radio=radio, settings=Settings())) as http:
+        assert http.post("/api/command/reset-map").status_code == 504
+        _assert_map_kept(http)
+
+
+def test_reset_map_without_radio_is_503():
+    radio = FakeRadioLink()
+    radio.unavailable = "radio port not open"
+    with TestClient(create_app(client=_mapped_client(), radio=radio, settings=Settings())) as http:
+        assert http.post("/api/command/reset-map").status_code == 503
+
+
+def _first_mission(http):
+    return http.get("/api/missions").json()[0]["id"]
+
+
+def test_accepted_start_clears_the_map():
+    telemetry = _mapped_client()
+    with TestClient(create_app(client=telemetry, radio=FakeRadioLink(), settings=Settings())) as http:
+        assert http.post("/api/mission/start", json={"mission": _first_mission(http)}).status_code == 200
+        _assert_map_cleared(http)
+        assert http.get("/api/track").json()["run_key"] == "start:1234"
+
+
+def test_refused_start_keeps_the_map():
+    telemetry = _mapped_client()
+    radio = FakeRadioLink()
+    radio.result, radio.reason = 1, "MISSION_BUSY"
+    with TestClient(create_app(client=telemetry, radio=radio, settings=Settings())) as http:
+        assert http.post("/api/mission/start", json={"mission": _first_mission(http)}).status_code == 409
+        body = http.get("/api/map").json()
+        assert body["data"] == [0, 100] and body["arena"] is not None and body["robot"] is not None
+
+
 # -- Components panel ------------------------------------------------------------------
 
 

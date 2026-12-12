@@ -399,9 +399,14 @@ arena's 1 m grid by itself -- it finds the wall directions and where the
 grid lines fall, assuming thin walls standing on the 1 m lines -- and sends
 every cell edge over the radio (`ARENA_GRID`, ~145 B/s). On the Map panel:
 **orange = wall, green = open, faint grey = not seen properly yet**; the
-blue-tinted square is cell (0, 0): where the LiDAR started, then moved to
-the drone's spot at every START (also in `--dry-run`; stand it inside
-the first cell, roughly facing along a wall), and the dashed blue square is
+blue-tinted square is cell (0, 0): the drone's spot at the last START (also in
+`--dry-run`; stand it inside the first cell, **facing along a wall**: the grid
+is fitted within 10 deg of that heading, so clutter can't tilt it). Every hover /
+main-mission START first **resets the map** (Cartographer restarts: empty map at
+the drone's spot, ~5 s, then the mission starts; GCS 'Reset map' does it alone,
+never while a mission runs or the drone is armed; off with
+`NIDAR_RESET_MAP_ON_START=0`). If the reset fails a main mission START is
+cancelled (GCS message), a hover goes ahead on the old map. The dashed blue square is
 the cell it's in now. The line above the map gives the grid size, wall /
 open / unknown counts and the current cell. An edge only shows open once
 free space is seen on **both** sides of it. The Jetson log says

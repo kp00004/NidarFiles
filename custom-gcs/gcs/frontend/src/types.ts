@@ -280,12 +280,13 @@ export interface CameraStatusResponse {
 // command; no-ACK (504) and rejection (409) arrive as errors. The operator
 // command surface is exactly START (for a selected mission), ABORT and
 // RECALL (fly home and land: the rulebook's "emergency recall") --
-// see custom-gcs/CLAUDE.md Important Constraints #1.
+// see custom-gcs/CLAUDE.md Important Constraints #1. RESET MAP (clear the
+// SLAM map, only while no mission runs) changes no flight state.
 export type ExploreMode = "grid" | "frontier";
 
 export interface RadioCommandResponse {
   status: "accepted";
-  command: "start" | "abort" | "recall";
+  command: "start" | "abort" | "recall" | "reset_map";
   mission: string | null;
   explore_mode?: ExploreMode | null;
   nonce: number;

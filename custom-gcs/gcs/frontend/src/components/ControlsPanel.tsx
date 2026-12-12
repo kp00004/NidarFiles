@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import type React from "react";
 import Panel from "./Panel";
-import { getFlightTestStatus, getMissions, getRadioStatus, postAbort, postMissionStart, postRecall } from "../api";
+import { getFlightTestStatus, getMissions, getRadioStatus, postAbort, postMissionStart, postRecall, postResetMap } from "../api";
 import type { ExploreMode, FlightTestStatusResponse, Mission, RadioStatusResponse, TelemetryResponse } from "../types";
 
 // The operator command surface is exactly START (for the selected mission)
-// and ABORT -- see custom-gcs/CLAUDE.md Important Constraints #1. Choosing
+// and ABORT (+ RECALL, and RESET MAP, which only clears the SLAM map while
+// no mission runs) -- see custom-gcs/CLAUDE.md Important Constraints #1. Choosing
 // a mission in the dropdown is configuration, not a command. Do not add any
 // other button that sends a command, and do not add a confirmation step
 // before ABORT: abort must preempt everything immediately, per
@@ -110,6 +111,8 @@ export default function ControlsPanel({ telemetry }: { telemetry: TelemetryRespo
   const [abortOutcome, setAbortOutcome] = useState<Outcome>(null);
   const [recallBusy, setRecallBusy] = useState(false);
   const [recallOutcome, setRecallOutcome] = useState<Outcome>(null);
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetOutcome, setResetOutcome] = useState<Outcome>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -198,6 +201,27 @@ export default function ControlsPanel({ telemetry }: { telemetry: TelemetryRespo
     }
   }
 
+  // RESET MAP: the Jetson restarts Cartographer -- an empty map whose origin
+  // and heading are the drone's current spot. The Map panel drops the old
+  // map itself: the backend clears its copy, and the accepted reset becomes
+  // the trail's new run key (flightTrail.ts missionRunKey).
+  async function resetMap() {
+    if (resetBusy) return;
+    setResetBusy(true);
+    setResetOutcome({ ok: true, text: "Sending RESET MAP over the radio…" });
+    try {
+      const res = await postResetMap();
+      setResetOutcome({
+        ok: true,
+        text: `Jetson ACCEPTED RESET MAP — new map starts at the drone's spot (${res.attempts} radio attempt${res.attempts === 1 ? "" : "s"})`,
+      });
+    } catch (e) {
+      setResetOutcome({ ok: false, text: `RESET MAP not accepted: ${e instanceof Error ? e.message : String(e)}` });
+    } finally {
+      setResetBusy(false);
+    }
+  }
+
   const link = radioSummary(radio);
   const fcu = telemetry?.fcu;
   // One mission line: the Jetson's radio heartbeat says which mission and
@@ -279,6 +303,15 @@ export default function ControlsPanel({ telemetry }: { telemetry: TelemetryRespo
         >
           RECALL
         </button>
+        <button
+          type="button"
+          className="font-semibold px-4 py-2.5 rounded-md border border-border bg-[#2b3a48] text-text disabled:opacity-40 disabled:cursor-not-allowed"
+          disabled={resetBusy || startBusy || !radio?.jetson_link_up || missionRunning}
+          onClick={resetMap}
+          title="Clears the SLAM map and starts a new one at the drone's current spot. START does this too."
+        >
+          Reset map
+        </button>
       </div>
 
       {startOutcome && (
@@ -289,6 +322,9 @@ export default function ControlsPanel({ telemetry }: { telemetry: TelemetryRespo
       )}
       {recallOutcome && (
         <div className={`mt-2.5 text-xs font-semibold ${recallOutcome.ok ? "text-ok" : "text-bad"}`}>{recallOutcome.text}</div>
+      )}
+      {resetOutcome && (
+        <div className={`mt-2.5 text-xs font-semibold ${resetOutcome.ok ? "text-ok" : "text-bad"}`}>{resetOutcome.text}</div>
       )}
 
       <div className="mt-3 rounded-md border border-border bg-black/20 divide-y divide-[#1d252d]">

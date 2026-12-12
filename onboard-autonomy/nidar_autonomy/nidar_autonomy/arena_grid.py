@@ -72,6 +72,10 @@ SHIFTED_WALL_MIN = EDGE_SAMPLES + 1  # samples on one line parallel to the edge 
 MAX_CELLS = 20  # per axis; the arena is at most 15 x 15
 NEAR_WINDOW_DEG = 2.0  # rotation search around the previous alignment
 LOCK_MIN_POINTS = 300  # ...used only if that one saw at least this much wall
+# With a heading prior (the drone's yaw at START: the pilot sets it down
+# facing along a wall), the first fit only searches this far from it, so
+# clutter in an open area can't tilt the grid to a random angle.
+PRIOR_WINDOW_DEG = 10.0
 
 ARENA_GRID_TYPE = 0x8003
 _ARENA_HEADER = struct.Struct("<BBBhHHhhbbBB")
@@ -194,12 +198,16 @@ def _phase(values: Sequence[float]) -> float:
     return (math.atan2(sy, sx) / (2.0 * math.pi) * CELL_M) % CELL_M
 
 
-def estimate_alignment(m: OccupancyMap, near: Optional[Alignment] = None) -> Optional[Alignment]:
+def estimate_alignment(
+    m: OccupancyMap, near: Optional[Alignment] = None, prior_rad: Optional[float] = None
+) -> Optional[Alignment]:
     """Arena axes and grid-line offsets from the occupied cells, or None if
     too little wall has been mapped yet. near: the previous alignment; if it
     was estimated from at least LOCK_MIN_POINTS wall cells, the rotation is
     only searched within NEAR_WINDOW_DEG of it (much less work, and the grid
-    can't jump to a different solution mid-flight)."""
+    can't jump to a different solution mid-flight). prior_rad: the expected
+    wall direction (map frame, any multiple of 90 deg is the same); until the
+    fit is locked the rotation is searched only within PRIOR_WINDOW_DEG of it."""
     pts = _occupied_points(m)
     if len(pts) < MIN_WALL_POINTS:
         return None
@@ -212,7 +220,12 @@ def estimate_alignment(m: OccupancyMap, near: Optional[Alignment] = None) -> Opt
         return max(degs, key=lambda d: _sharpness(pts, math.radians(d), bin_m))
 
     support = len(pts)
-    if near is None or near.support < LOCK_MIN_POINTS:
+    if (near is None or near.support < LOCK_MIN_POINTS) and prior_rad is not None:
+        p = (math.degrees(prior_rad) + 45.0) % 90.0 - 45.0
+        k = int(PRIOR_WINDOW_DEG / COARSE_STEP_DEG)
+        coarse = best([p + i * COARSE_STEP_DEG for i in range(-k, k + 1)])
+        n = int(COARSE_STEP_DEG / FINE_STEP_DEG)
+    elif near is None or near.support < LOCK_MIN_POINTS:
         coarse = best([-45.0 + i * COARSE_STEP_DEG for i in range(int(90 / COARSE_STEP_DEG))])
         n = int(COARSE_STEP_DEG / FINE_STEP_DEG)
     else:

@@ -183,6 +183,13 @@ export function postRecall(): Promise<RadioCommandResponse> {
   return postAction<RadioCommandResponse>("/api/command/recall", ABORT_TIMEOUT_MS);
 }
 
+// RESET MAP over the command radio: the Jetson restarts Cartographer with an
+// empty map at the drone's current spot (every accepted START does this too).
+// Refused (409 MISSION_BUSY) while a mission runs. Resolves only if accepted.
+export function postResetMap(): Promise<RadioCommandResponse> {
+  return postAction<RadioCommandResponse>("/api/command/reset-map", ABORT_TIMEOUT_MS);
+}
+
 export function getRadioStatus(): Promise<RadioStatusResponse> {
   return getJson<RadioStatusResponse>("/api/radio/status");
 }

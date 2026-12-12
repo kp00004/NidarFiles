@@ -41,6 +41,7 @@ from .radio_protocol import (
     MISSION_STATE_NAMES,
     NIDAR_ABORT,
     NIDAR_RECALL,
+    NIDAR_RESET_MAP,
     NIDAR_MAGIC,
     NIDAR_START,
     PARAM_TEXT_PREFIX,
@@ -263,7 +264,7 @@ class RadioLink:
     def send_command(self, command: str, mission_code: int = 0, explore_mode: str | None = None) -> RadioResult:
         """explore_mode ("frontier"/"grid", START only) goes in param5; None
         = 0 = the Jetson's default, as every older GCS sends."""
-        if command not in ("start", "abort", "recall"):
+        if command not in ("start", "abort", "recall", "reset_map"):
             raise ValueError(f"invalid command {command!r}")
         attempts, interval = (
             (START_ATTEMPTS, START_RETRY_INTERVAL_S)
@@ -276,7 +277,7 @@ class RadioLink:
             self._pending[nonce] = waiter
         message = self._mav.command_long_encode(
             JETSON_SYSTEM_ID, JETSON_COMPONENT_ID, MAV_CMD_USER_1, 0,
-            {"start": NIDAR_START, "recall": NIDAR_RECALL}.get(command, NIDAR_ABORT),
+            {"start": NIDAR_START, "recall": NIDAR_RECALL, "reset_map": NIDAR_RESET_MAP}.get(command, NIDAR_ABORT),
             float(nonce), NIDAR_MAGIC, float(mission_code),
             float(EXPLORE_MODE_CODES.get(explore_mode or "", 0)) if command == "start" else 0.0,
             0.0, float(PROTOCOL_VERSION),

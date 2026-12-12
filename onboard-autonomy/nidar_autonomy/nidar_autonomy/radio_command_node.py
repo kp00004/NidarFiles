@@ -69,6 +69,7 @@ from .radio_command_logic import CommandGate, Decision, Readiness
 from .arena_grid import Alignment, EdgeMemory, OccupancyMap, build_grid, estimate_alignment
 from .grid_snap import GridSnap, scan_points
 from .map_grid import coarsen
+from .map_reset_logic import DONE, TIMEOUT, MapResetWait
 from .radio_telemetry import (
     DEFAULT_ARENA_RATE_HZ,
     DEFAULT_LIDAR_RATE_HZ,
@@ -169,6 +170,19 @@ class RadioCommandNode(Node):
         self._map_processed_at: Optional[float] = None
         self._arena_rate_hz = float(self.declare_parameter("arena_rate_hz", DEFAULT_ARENA_RATE_HZ).value)
         self._arena_period_s = float(self.declare_parameter("arena_period_s", 3.0).value)
+        # SLAM map reset (Cartographer restart by start_jetson.sh, see
+        # map_reset_logic.py): the flag file it watches ("" = no reset, e.g.
+        # the simulator), and whether every hover / main-mission START resets
+        # the map first (fresh map, (0, 0) and grid heading = the drone now).
+        self._map_reset_flag = str(self.declare_parameter("map_reset_flag", "").value)
+        self._reset_map_on_start = bool(self.declare_parameter("reset_map_on_start", True).value)
+        self._map_reset = MapResetWait()
+        # commands arrive on the serial reader thread, the poll runs on a timer
+        self._reset_lock = threading.RLock()
+        self._map_stamp: Optional[float] = None  # ROS time (s) of the newest /map
+        # Expected wall direction for the grid fit: the drone's yaw at START.
+        self._align_prior: Optional[float] = None
+        self._arena_gen = 0  # bumped on a map reset: a fit of the old map is dropped
         self._latest_map: Optional[OccupancyGrid] = None
         self._arena_alignment: Optional[Alignment] = None
         # Sticky arena walls (arena_grid.EdgeMemory): a wall SLAM fades on a
@@ -241,6 +255,7 @@ class RadioCommandNode(Node):
         self.create_subscription(OccupancyGrid, MAP_TOPIC, self._on_map, map_qos)
 
         self.create_timer(1.0, self._send_heartbeat_and_status)
+        self.create_timer(0.2, self._poll_map_reset)
         if self._telemetry_rate_hz > 0:
             self.create_timer(1.0 / self._telemetry_rate_hz, self._send_telemetry)
         self._reader = threading.Thread(target=self._read_loop, daemon=True)
@@ -331,6 +346,9 @@ class RadioCommandNode(Node):
         )
 
     def _on_map(self, msg: OccupancyGrid) -> None:
+        self._map_stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        if self._map_reset.active:
+            return  # the old map until the restart: neither sent nor fitted
         self._latest_map = msg  # the arena worker picks up the newest one
         now = time.monotonic()
         if self._map_rate_hz <= 0 or (self._map_processed_at is not None and now - self._map_processed_at < 1.0):
@@ -350,14 +368,15 @@ class RadioCommandNode(Node):
             if msg is None or msg is done:
                 continue
             done = msg
+            gen = self._arena_gen
             try:
                 info = msg.info
                 m = OccupancyMap(
                     msg.data, info.width, info.height, info.resolution,
                     info.origin.position.x, info.origin.position.y,
                 )
-                al = estimate_alignment(m, near=self._arena_alignment)
-                if al is None:
+                al = estimate_alignment(m, near=self._arena_alignment, prior_rad=self._align_prior)
+                if al is None or gen != self._arena_gen:
                     continue
                 if self._arena_alignment is None:
                     self.get_logger().info(
@@ -366,7 +385,7 @@ class RadioCommandNode(Node):
                     )
                 self._arena_alignment = al
                 grid = build_grid(m, al, *self._arena_start, memory=self._arena_memory)
-                if grid is not None:
+                if grid is not None and gen == self._arena_gen:
                     self._telemetry.update_arena(time.monotonic(), grid)
             except Exception as exc:  # noqa: BLE001 -- never take the radio node down
                 self.get_logger().error(f"[{_now()}] arena grid failed: {exc!r}")
@@ -404,7 +423,10 @@ class RadioCommandNode(Node):
             for mission_id, (state, at) in self._missions.items()
             if now - at < _MISSION_STATUS_STALE_S
         }
-        return Readiness(fcu_connected=fcu_fresh and self._fcu_connected, missions=missions)
+        return Readiness(
+            fcu_connected=fcu_fresh and self._fcu_connected, missions=missions,
+            fcu_armed=bool(fcu_fresh and self._fcu_armed),
+        )
 
     # -- serial -----------------------------------------------------------------
 
@@ -501,9 +523,17 @@ class RadioCommandNode(Node):
             self.get_logger().info(f"[{_now()}] radio resend of {tag}; re-ACK result={decision.result} {reason}")
         elif decision.forward is None:
             self.get_logger().warning(f"[{_now()}] radio {tag} REJECTED: {reason}")
+        elif decision.forward == "reset_map":
+            self.get_logger().warning(f"[{_now()}] radio {tag} ACCEPTED: map reset")
+            with self._reset_lock:
+                self._begin_map_reset(None)
         else:
             self.get_logger().warning(f"[{_now()}] radio {tag} ACCEPTED -> {COMMAND_TOPIC}")
-            self._forward(decision, cmd.nonce)
+            with self._reset_lock:
+                if decision.forward in ("abort", "recall") and self._map_reset.active:
+                    if self._map_reset.cancel() is not None:
+                        self._text(4, "START cancelled (ABORT during the map reset)")
+                self._forward(decision, cmd.nonce)
 
         self._write(
             encode_command_ack(
@@ -627,16 +657,107 @@ class RadioCommandNode(Node):
             )
 
     def _set_arena_start(self) -> None:
-        """The GCS grid's (0, 0) = where the drone is now (map->laser)."""
+        """The GCS grid's (0, 0) = where the drone is now (map->laser), and
+        its expected wall direction = the drone's heading now."""
         if self._tf_buffer is None:
             return
         try:
             t = self._tf_buffer.lookup_transform("map", "laser", Time())
-            self._arena_start = (t.transform.translation.x, t.transform.translation.y)
         except Exception:  # noqa: BLE001 -- no SLAM: keep the old origin
-            pass
+            return
+        self._arena_start = (t.transform.translation.x, t.transform.translation.y)
+        q = t.transform.rotation
+        prior = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        if self._align_prior is None or abs(math.remainder(prior - self._align_prior, math.pi / 2)) > 1e-3:
+            # a new heading: the grid is fitted again around it
+            self._align_prior = prior
+            self._clear_arena()
+
+    def _clear_arena(self) -> None:
+        self._arena_gen += 1
+        self._arena_alignment = None
+        self._arena_memory = EdgeMemory()
+        self._grid_snap = GridSnap()
+
+    def _text(self, severity: int, text: str) -> None:
+        """A line for the GCS (sent with the FCU's status texts) and the log."""
+        self.get_logger().warning(f"[{_now()}] {text}")
+        self._telemetry.add_fcu_statustext(severity, f"Jetson: {text}")
+
+    def _begin_map_reset(self, start) -> bool:
+        """Ask start_jetson.sh to restart Cartographer. start: (decision,
+        nonce) to forward once the new map is up, or None (GCS button)."""
+        if not self._map_reset_flag:
+            self._text(4, "map reset not available (no NIDAR map reset flag: simulator or no map)")
+            return False
+        try:
+            with open(self._map_reset_flag, "w") as f:
+                f.write(_now())
+        except OSError as exc:
+            self._text(4, f"map reset failed: {exc}")
+            return False
+        self._map_reset.begin(time.monotonic(), start)
+        self._latest_map = None
+        self._clear_arena()
+        self._align_prior = None
+        self._text(6, "map reset: restarting SLAM" + (", START follows (~5 s)" if start else ""))
+        return True
+
+    def _poll_map_reset(self) -> None:
+        with self._reset_lock:
+            self._poll_map_reset_locked()
+
+    def _poll_map_reset_locked(self) -> None:
+        if not self._map_reset.active:
+            return
+        tf_stamp = None
+        if self._tf_buffer is not None:
+            try:
+                t = self._tf_buffer.lookup_transform("map", "laser", Time())
+                tf_stamp = t.header.stamp.sec + t.header.stamp.nanosec * 1e-9
+            except Exception:  # noqa: BLE001 -- not back yet
+                pass
+        ros_now = self.get_clock().now().nanoseconds * 1e-9
+        result = self._map_reset.poll(
+            time.monotonic(), ros_now, os.path.exists(self._map_reset_flag), self._map_stamp, tf_stamp
+        )
+        if result == DONE:
+            start = self._map_reset.finish()
+            self._align_prior = None
+            self._set_arena_start()  # (0, 0) and grid heading: the drone now
+            self._text(6, "map reset done")
+            if start is not None:
+                self._forward_now(*start)
+        elif result == TIMEOUT:
+            why = self._map_reset.why
+            start = self._map_reset.finish()
+            try:
+                os.remove(self._map_reset_flag)  # no late restart (mid-flight)
+            except OSError:
+                pass
+            if start is not None and start[0].mission_id == "hover":
+                # the hover doesn't use the map: fly it on the old one
+                self._text(4, f"map reset failed ({why}) -- hover START goes ahead on the old map")
+                self._forward_now(*start)
+                return
+            self._text(4, f"{'START cancelled: ' if start else ''}map reset failed: {why}")
 
     def _forward(self, decision: Decision, nonce: int) -> None:
+        if (
+            decision.forward == "start"
+            and self._reset_map_on_start
+            and self._map_reset_flag
+            and decision.mission_id not in ("motor_test",)
+            and not self._fcu_armed
+        ):
+            # a fresh map first; the START is forwarded by _poll_map_reset
+            if self._begin_map_reset((decision, nonce)):
+                return
+            self._text(4, "START cancelled: map reset could not begin")
+            return
+        self._forward_now(decision, nonce)
+
+    def _forward_now(self, decision: Decision, nonce: int) -> None:
         if decision.forward == "start":
             # Also in dry-run: a hand-carry test then gets (0, 0) at the START
             # spot, same as a real run. Only the GCS grid moves; nothing flies.
