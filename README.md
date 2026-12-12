@@ -399,7 +399,8 @@ arena's 1 m grid by itself -- it finds the wall directions and where the
 grid lines fall, assuming thin walls standing on the 1 m lines -- and sends
 every cell edge over the radio (`ARENA_GRID`, ~145 B/s). On the Map panel:
 **orange = wall, green = open, faint grey = not seen properly yet**; the
-blue-tinted square is cell (0, 0), where the LiDAR started (stand it inside
+blue-tinted square is cell (0, 0): where the LiDAR started, then moved to
+the drone's spot at every START (also in `--dry-run`; stand it inside
 the first cell, roughly facing along a wall), and the dashed blue square is
 the cell it's in now. The line above the map gives the grid size, wall /
 open / unknown counts and the current cell. An edge only shows open once

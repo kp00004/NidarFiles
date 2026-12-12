@@ -626,18 +626,26 @@ class RadioCommandNode(Node):
                 encode_statustext(MAV_SEVERITY_WARNING, chunk, self._next_seq(), text_id, chunk_seq)
             )
 
+    def _set_arena_start(self) -> None:
+        """The GCS grid's (0, 0) = where the drone is now (map->laser)."""
+        if self._tf_buffer is None:
+            return
+        try:
+            t = self._tf_buffer.lookup_transform("map", "laser", Time())
+            self._arena_start = (t.transform.translation.x, t.transform.translation.y)
+        except Exception:  # noqa: BLE001 -- no SLAM: keep the old origin
+            pass
+
     def _forward(self, decision: Decision, nonce: int) -> None:
+        if decision.forward == "start":
+            # Also in dry-run: a hand-carry test then gets (0, 0) at the START
+            # spot, same as a real run. Only the GCS grid moves; nothing flies.
+            self._set_arena_start()
         if self._dry_run:
             self.get_logger().warning(f"[{_now()}] DRY RUN: not publishing {decision.forward!r}")
             return
         if decision.forward == "start":
             self._active_mission = decision.mission_id
-            if self._tf_buffer is not None:
-                try:
-                    t = self._tf_buffer.lookup_transform("map", "laser", Time())
-                    self._arena_start = (t.transform.translation.x, t.transform.translation.y)
-                except Exception:  # noqa: BLE001 -- no SLAM: keep the old origin
-                    pass
             selection = {"mission_id": decision.mission_id, "source": "radio", "nonce": nonce}
             if decision.explore_mode:
                 selection["explore_mode"] = decision.explore_mode  # main missions: overrides NIDAR_EXPLORE
